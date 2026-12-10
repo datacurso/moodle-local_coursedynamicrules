@@ -191,6 +191,8 @@ $string['licensekeycompany'] = 'License Key for: {$a}';
 $string['licensekeycompany_desc'] = 'License key required to use this plugin for company: {$a}';
 $string['licensekeyinvalid'] = 'License key has expired or is invalid. Please go to <a href="https://shop.datacurso.com/clientarea.php" target="_blank">Shop Datacurso</a> to renew or purchase a new license.';
 $string['licensekeyvalid'] = 'License key is valid';
+$string['limitnotice_body'] = 'The AI request limit of this site was reached, so the rule "{$a->rule}" in the course "{$a->course}" could not create the AI reinforcement activity for some students. Nothing was sent to the AI service for them and the rule tries again on a later run, once the limit allows it (the next attempt is possible from: {$a->retry}). The site administrator can review the limit in the Datacurso AI provider settings. You will not receive this notice again until the rule has worked once.';
+$string['limitnotice_subject'] = 'Smart Rules AI: the AI request limit left the rule "{$a->rule}" unexecuted';
 $string['messagebody'] = 'Body';
 $string['messagebody_help'] = 'The following placeholders may be included in the message:
 
