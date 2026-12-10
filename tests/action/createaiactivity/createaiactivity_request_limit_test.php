@@ -118,6 +118,10 @@ final class createaiactivity_request_limit_test extends \advanced_testcase {
      * @return \moodle_exception
      */
     private function refusal(): \moodle_exception {
+        $class = '\\aiprovider_datacurso\\local\\request_limit_exceeded';
+        if (class_exists($class)) {
+            return new $class(1893495600);
+        }
         return new \moodle_exception('error_ratelimit_exceeded', 'aiprovider_datacurso', '', '1 Jan 2030, 10:00');
     }
 
@@ -230,7 +234,10 @@ final class createaiactivity_request_limit_test extends \advanced_testcase {
         $this->assertCount(1, $messages);
         $this->assertSame((int) $teacher->id, (int) $messages[0]->useridto);
         $this->assertStringContainsString('AI rule', $messages[0]->subject);
-        $this->assertStringContainsString('1 Jan 2030, 10:00', $messages[0]->fullmessage);
+        $retry = class_exists('\\aiprovider_datacurso\\local\\request_limit_exceeded')
+            ? userdate(1893495600, get_string('strftimedatetime', 'langconfig'))
+            : '1 Jan 2030, 10:00';
+        $this->assertStringContainsString($retry, $messages[0]->fullmessage);
     }
 
     /**
