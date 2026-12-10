@@ -1,3 +1,11 @@
+## Unreleased
+
+## Fixed
+- **The AI reinforcement action respects the AI request limit (milestone 529)**
+  The action now counts against the Datacurso AI provider's request limit for the student it is run for (the call names the student and the plugin, and is logged in the course of the rule for that student, not for the administrator cron runs as). When the limit refuses the call, nothing is sent: no activity is created, no request record is left behind, nothing is reported as a failure, and the action runs again on a later run of the rule. The teachers who manage the course receive one notification per refusal streak, re-armed by the next run that works. The action no longer runs for users who are not students (teachers walked by the rule used to receive a reinforcement activity). Tests: `tests/action/createaiactivity/createaiactivity_request_limit_test.php`
+
+---
+
 ## 1.8.15
 
 **Released on:** 2026-11-23

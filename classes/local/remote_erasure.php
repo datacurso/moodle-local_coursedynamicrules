@@ -226,8 +226,8 @@ class remote_erasure {
     /**
      * Whether a failed call was refused by the AI provider before it opened a connection.
      *
-     * Only the provider's local refusals qualify (disabled provider, no licence key, insecure URL),
-     * raised before any byte is sent; a timeout, a transport error or an HTTP error does not, since
+     * Only the provider's local refusals qualify (disabled provider, no licence key, insecure URL,
+     * request limit reached), raised before any byte is sent; a timeout, a transport error or an HTTP error does not, since
      * the request may have reached the service.
      *
      * @param \Throwable $error The failure.
@@ -236,7 +236,11 @@ class remote_erasure {
     public static function is_refused_before_sending(\Throwable $error): bool {
         return $error instanceof \moodle_exception
             && $error->module === 'aiprovider_datacurso'
-            && in_array($error->errorcode, ['providerdisabled', 'invalidlicensekey', 'insecuretransport'], true);
+            && in_array(
+                $error->errorcode,
+                ['providerdisabled', 'invalidlicensekey', 'insecuretransport', 'error_ratelimit_exceeded'],
+                true
+            );
     }
 
     /**
