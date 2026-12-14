@@ -1,3 +1,11 @@
+## Unreleased
+
+## Fixed
+- **CDR-PRIV-001-R2: the privacy declaration names what is sent for the user and for the prompt context**
+  The declaration of the `userid` field said that the id of the user leaves the site; what the course service receives is a stable pseudonym, because `aiprovider_datacurso` replaces the id this plugin writes in its request before sending it. The text now says so (in every language pack), and that the pseudonym is the same for every request of the same student. The declaration of the instructions also names where the course AI context prepended to them is saved (Course Creator AI). Test: `tests/privacy/provider_test.php` (`test_the_user_identifier_is_declared_as_a_pseudonym`)
+
+---
+
 ## 1.8.15
 
 **Released on:** 2026-11-23
