@@ -229,9 +229,10 @@ class remote_erasure {
      * Only the provider's local refusals qualify (disabled provider, no licence key, insecure URL, and
      * the request limit counted by the provider before sending: its request_limit_exceeded exception),
      * raised before any byte is sent. A timeout, a transport error or an HTTP error does not, since the
-     * request may have reached the service. That includes the "error_ratelimit_exceeded" the service
-     * itself answers with a 429: the request left, so the same code is not enough. When the provider
-     * has no request_limit_exceeded class (an older provider) no limit error counts as refused.
+     * request may have reached the service. The service answers its own 429 (request_limit_exceeded or
+     * request_in_progress) before it does any work and opens no thread, and the provider turns that answer into the
+     * same two exceptions, so they count as refused whether the site or the service counted the limit. When the
+     * provider has no request_limit_exceeded class (an older provider) no limit error counts as refused.
      *
      * @param \Throwable $error The failure.
      * @return bool

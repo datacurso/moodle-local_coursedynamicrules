@@ -266,6 +266,105 @@ final class createaiactivity_request_limit_test extends \advanced_testcase {
     }
 
     /**
+     * A refusal that names the moment the student may try again holds the action back until then, for that student only.
+     */
+    public function test_the_action_waits_for_the_retry_time_of_the_refusal(): void {
+        global $DB;
+        [$course, $student] = $this->create_scenario();
+        $other = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $calls = 0;
+        $retryat = time() + 1800;
+        testable_createaiactivity_action::$client = $this->client(function () use (&$calls, $retryat) {
+            $calls++;
+            if ($calls === 1) {
+                throw new \aiprovider_datacurso\local\request_limit_exceeded($retryat);
+            }
+            return ['thread_id' => 'thread-' . $calls, 'status' => 'pending'];
+        });
+        testable_createaiactivity_action::$streamevent = ['type' => 'completed', 'result' => $this->page_result()];
+
+        $this->run_action($course, $student);
+        $this->assertSame(1, $calls);
+
+        $printed = $this->run_action($course, $student);
+        $this->assertSame(1, $calls, 'The service is not called again before the retry time.');
+        $this->assertStringContainsString('retry', $printed);
+
+        $this->run_action($course, $other);
+        $this->assertSame(2, $calls, 'Another student is not held back.');
+
+        $name = 'limitretry_' . $this->ruleid . '_' . $student->id;
+        set_config($name, time() - 1, 'local_coursedynamicrules');
+        $this->run_action($course, $student);
+        $this->assertSame(3, $calls, 'After the retry time the service is called again.');
+        $this->assertFalse(get_config('local_coursedynamicrules', $name), 'A run that worked forgets the wait.');
+    }
+
+    /**
+     * A retry time that is in the past, or further than a day ahead, is not remembered.
+     *
+     * @dataProvider out_of_range_retry_times_provider
+     * @param int $retryat Moment the refusal names.
+     */
+    public function test_an_out_of_range_retry_time_is_not_remembered(int $retryat): void {
+        [$course, $student] = $this->create_scenario();
+        $calls = 0;
+        testable_createaiactivity_action::$client = $this->client(function () use (&$calls, $retryat) {
+            $calls++;
+            throw new \aiprovider_datacurso\local\request_limit_exceeded($retryat);
+        });
+
+        $this->run_action($course, $student);
+        $this->run_action($course, $student);
+
+        $this->assertSame(2, $calls);
+        $this->assertFalse(get_config('local_coursedynamicrules', 'limitretry_' . $this->ruleid . '_' . $student->id));
+    }
+
+    /**
+     * Retry times that must not hold the action back.
+     *
+     * @return array
+     */
+    public static function out_of_range_retry_times_provider(): array {
+        return [
+            'PHP_INT_MAX' => [PHP_INT_MAX],
+            'eleven digits' => [99999999999],
+            'past' => [1000000000],
+            'a day and a minute ahead' => [time() + 86400 + 60],
+        ];
+    }
+
+    /**
+     * A request that is still running is a passing condition: nobody is told and the action is retried at once.
+     */
+    public function test_a_request_in_progress_is_transient_and_tells_nobody(): void {
+        global $DB;
+        [$course, $student] = $this->create_scenario();
+        $calls = 0;
+        testable_createaiactivity_action::$client = $this->client(function () use (&$calls) {
+            $calls++;
+            if ($calls === 1) {
+                throw new \aiprovider_datacurso\local\request_in_progress(time() + 5);
+            }
+            return ['thread_id' => 'thread-1', 'status' => 'pending'];
+        });
+        testable_createaiactivity_action::$streamevent = ['type' => 'completed', 'result' => $this->page_result()];
+        $sink = $this->redirectMessages();
+
+        $this->run_action($course, $student);
+
+        $this->assertCount(0, $sink->get_messages(), 'The teachers are not told about a request in progress.');
+        $this->assertSame(0, $DB->count_records(remote_erasure::TABLE));
+        $this->assertFalse(get_config('local_coursedynamicrules', 'limitnotice_' . $this->ruleid));
+        $this->assertFalse(get_config('local_coursedynamicrules', 'limitretry_' . $this->ruleid . '_' . $student->id));
+
+        $this->run_action($course, $student);
+        $this->assertSame(2, $calls);
+        $this->assertSame(1, $DB->count_records('page', ['course' => $course->id]));
+    }
+
+    /**
      * Any other failure is not a limit refusal: it keeps its row and tells nobody.
      */
     public function test_another_failure_keeps_the_row_and_sends_no_notice(): void {

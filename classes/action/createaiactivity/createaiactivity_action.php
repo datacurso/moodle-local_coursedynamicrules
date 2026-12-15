@@ -133,6 +133,13 @@ class createaiactivity_action extends action {
                 return;
             }
 
+            // The limit named a moment for this student that has not come yet: the service would only refuse again.
+            if (limit_refusal::must_wait((int) $this->get_ruleid(), (int) $userid)) {
+                mtrace("local_coursedynamicrules createaiactivity waits: the AI request limit names a retry time "
+                    . "that has not come (action {$actionid}, user {$userid}); retry later.");
+                return;
+            }
+
             $course = $DB->get_record('course', ['id' => $courseid], '*', MUST_EXIST);
             $user = $DB->get_record('user', ['id' => $userid], '*', MUST_EXIST);
 
@@ -351,6 +358,7 @@ class createaiactivity_action extends action {
 
             // A run that worked re-arms the notice of the teachers for the next refusal.
             limit_refusal::clear_notice((int) $this->get_ruleid());
+            limit_refusal::clear_retry((int) $this->get_ruleid(), (int) $userid);
         } catch (\Throwable $e) {
             if (limit_refusal::is_refusal($e)) {
                 // The AI request limit refused the call: nothing was sent and nothing was created, so
@@ -368,7 +376,26 @@ class createaiactivity_action extends action {
                         $clientrequestid
                     );
                 }
+                limit_refusal::remember_retry_at((int) $this->get_ruleid(), (int) $userid, $e);
                 limit_refusal::notify_teachers_once((int) $this->get_ruleid(), (int) $courseid, $e);
+                return;
+            }
+            if (limit_refusal::is_in_progress($e)) {
+                // A request of this student is still running: nothing was sent or created, so this is a passing
+                // condition. Nobody is told and the action runs again on a later run of the rule.
+                mtrace("local_coursedynamicrules createaiactivity not sent: a request of the user is still running "
+                    . "(action {$actionid}, user {$userid}); it is retried on a later run.");
+                if ($requestid !== null) {
+                    self::settle_failed_request(
+                        $e,
+                        $requestid,
+                        $threadid,
+                        $actionid,
+                        (int) $courseid,
+                        (int) $userid,
+                        $clientrequestid
+                    );
+                }
                 return;
             }
             // The task log keeps a durable record even with debugging off: a failed PAID

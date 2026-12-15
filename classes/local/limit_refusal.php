@@ -45,6 +45,77 @@ final class limit_refusal {
     }
 
     /**
+     * Whether a failure is the provider refusing the call because a request of the student is still running.
+     *
+     * That is a passing condition, not a limit reached: the teachers are not told and the action is retried.
+     *
+     * @param \Throwable $error The failure.
+     * @return bool
+     */
+    public static function is_in_progress(\Throwable $error): bool {
+        return $error instanceof \moodle_exception
+            && $error->module === 'aiprovider_datacurso'
+            && $error->errorcode === 'error_request_in_progress';
+    }
+
+    /**
+     * Remember the moment the student may try again, so the action does not call the service before it.
+     *
+     * Only a moment between now and one day ahead is kept; anything else is ignored and the action is simply
+     * retried on the next run.
+     *
+     * @param int $ruleid The rule whose action was refused.
+     * @param int $userid The student.
+     * @param \Throwable $error The refusal; it carries the moment in its resetat property.
+     * @return void
+     */
+    public static function remember_retry_at(int $ruleid, int $userid, \Throwable $error): void {
+        $resetat = property_exists($error, 'resetat') ? $error->resetat : 0;
+        if (!is_int($resetat)) {
+            return;
+        }
+        $now = time();
+        if ($resetat <= $now || $resetat > $now + DAYSECS) {
+            return;
+        }
+        set_config(self::retry_config_name($ruleid, $userid), $resetat, 'local_coursedynamicrules');
+    }
+
+    /**
+     * Whether the action of a rule must wait for a student because the limit named a moment still ahead.
+     *
+     * @param int $ruleid The rule.
+     * @param int $userid The student.
+     * @return bool
+     */
+    public static function must_wait(int $ruleid, int $userid): bool {
+        $name = self::retry_config_name($ruleid, $userid);
+        $retryat = (int) get_config('local_coursedynamicrules', $name);
+        if ($retryat <= 0) {
+            return false;
+        }
+        if ($retryat > time()) {
+            return true;
+        }
+        unset_config($name, 'local_coursedynamicrules');
+        return false;
+    }
+
+    /**
+     * Forget the wait of a student: a run worked.
+     *
+     * @param int $ruleid The rule.
+     * @param int $userid The student.
+     * @return void
+     */
+    public static function clear_retry(int $ruleid, int $userid): void {
+        $name = self::retry_config_name($ruleid, $userid);
+        if (get_config('local_coursedynamicrules', $name)) {
+            unset_config($name, 'local_coursedynamicrules');
+        }
+    }
+
+    /**
      * Tell the teachers of the course that the limit left a rule action unexecuted, once per refusal streak.
      *
      * Never throws: the caller is already handling the refusal.
@@ -128,6 +199,17 @@ final class limit_refusal {
      */
     private static function config_name(int $ruleid): string {
         return 'limitnotice_' . $ruleid;
+    }
+
+    /**
+     * Name of the setting that remembers when a student may try again for a rule.
+     *
+     * @param int $ruleid The rule.
+     * @param int $userid The student.
+     * @return string
+     */
+    private static function retry_config_name(int $ruleid, int $userid): string {
+        return 'limitretry_' . $ruleid . '_' . $userid;
     }
 
     /**
