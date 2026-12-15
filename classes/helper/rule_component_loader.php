@@ -20,7 +20,6 @@ use local_coursedynamicrules\core\action;
 use local_coursedynamicrules\core\condition;
 use moodle_exception;
 
-
 /**
  * Class rule_component_loader
  *
