@@ -33,6 +33,12 @@ final class limit_refusal {
     private const TEACHER_CAPABILITY = 'local/coursedynamicrules:managerule';
 
     /**
+     * @var string[] Error codes of the provider for the refusals that pass: a request of the student still running,
+     *               and a request counter that could not decide. The provider refuses both before any work starts.
+     */
+    private const TRANSIENT_ERRORCODES = ['error_request_in_progress', 'request_limit_unavailable'];
+
+    /**
      * Whether a failure is the AI request limit refusing the call.
      *
      * @param \Throwable $error The failure.
@@ -45,9 +51,13 @@ final class limit_refusal {
     }
 
     /**
-     * Whether a failure is the provider refusing the call because a request of the student is still running.
+     * Whether a failure is the provider refusing the call for a reason that passes: a request of the student is still
+     * running, or the request counter could not decide.
      *
-     * That is a passing condition, not a limit reached: the teachers are not told and the action is retried.
+     * That is a passing condition, not a limit reached: the teachers are not told and the action is retried. The
+     * provider raises the refusal of an unavailable counter under the code of its generic HTTP error, so it is told
+     * apart by its class too. A license over its site limit or a signature that was not accepted do not pass on their
+     * own, so they are not here and keep the usual failure path.
      *
      * @param \Throwable $error The failure.
      * @return bool
@@ -55,7 +65,8 @@ final class limit_refusal {
     public static function is_in_progress(\Throwable $error): bool {
         return $error instanceof \moodle_exception
             && $error->module === 'aiprovider_datacurso'
-            && $error->errorcode === 'error_request_in_progress';
+            && (in_array($error->errorcode, self::TRANSIENT_ERRORCODES, true)
+                || $error instanceof \aiprovider_datacurso\local\request_limit_unavailable);
     }
 
     /**

@@ -365,6 +365,49 @@ final class createaiactivity_request_limit_test extends \advanced_testcase {
     }
 
     /**
+     * A request counter that could not decide refused the call before any work: it is transient like a request in
+     * progress, so nobody is told and the action is retried on a later run.
+     */
+    public function test_a_counter_that_could_not_decide_is_transient_and_tells_nobody(): void {
+        global $DB;
+        [$course, $student] = $this->create_scenario();
+        $calls = 0;
+        testable_createaiactivity_action::$client = $this->client(function () use (&$calls) {
+            $calls++;
+            if ($calls === 1) {
+                throw new \aiprovider_datacurso\local\request_limit_unavailable();
+            }
+            return ['thread_id' => 'thread-1', 'status' => 'pending'];
+        });
+        testable_createaiactivity_action::$streamevent = ['type' => 'completed', 'result' => $this->page_result()];
+        $sink = $this->redirectMessages();
+
+        $this->run_action($course, $student);
+
+        $this->assertCount(0, $sink->get_messages());
+        $this->assertSame(0, $DB->count_records(remote_erasure::TABLE));
+        $this->assertFalse(get_config('local_coursedynamicrules', 'limitnotice_' . $this->ruleid));
+
+        $this->run_action($course, $student);
+        $this->assertSame(2, $calls);
+        $this->assertSame(1, $DB->count_records('page', ['course' => $course->id]));
+    }
+
+    /**
+     * The refusals that pass are told apart from the ones that do not: a license over its site limit and a signature
+     * that was not accepted do not fix themselves on a later run.
+     */
+    public function test_is_in_progress_recognises_only_the_refusals_that_pass(): void {
+        $this->assertTrue(limit_refusal::is_in_progress(new \moodle_exception('error_request_in_progress', 'aiprovider_datacurso')));
+        $this->assertTrue(limit_refusal::is_in_progress(new \moodle_exception('request_limit_unavailable', 'aiprovider_datacurso')));
+        $this->assertTrue(limit_refusal::is_in_progress(new \aiprovider_datacurso\local\request_limit_unavailable()));
+        $this->assertFalse(limit_refusal::is_in_progress(new \moodle_exception('request_site_limit_reached', 'aiprovider_datacurso')));
+        $this->assertFalse(limit_refusal::is_in_progress(new \moodle_exception('request_signature_invalid', 'aiprovider_datacurso')));
+        $this->assertFalse(limit_refusal::is_in_progress(new \moodle_exception('httperror', 'aiprovider_datacurso', '', 503)));
+        $this->assertFalse(limit_refusal::is_in_progress(new \moodle_exception('request_limit_unavailable', 'moodle')));
+    }
+
+    /**
      * Any other failure is not a limit refusal: it keeps its row and tells nobody.
      */
     public function test_another_failure_keeps_the_row_and_sends_no_notice(): void {

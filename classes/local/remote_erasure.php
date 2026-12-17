@@ -232,7 +232,8 @@ class remote_erasure {
      * request may have reached the service. The service answers its own 429 (request_limit_exceeded or
      * request_in_progress) before it does any work and opens no thread, and the provider turns that answer into the
      * same two exceptions, so they count as refused whether the site or the service counted the limit. When the
-     * provider has no request_limit_exceeded class (an older provider) no limit error counts as refused.
+     * provider has no request_limit_exceeded class (an older provider) no limit error counts as refused. The 503 of a
+     * request counter that could not decide (request_limit_unavailable) is refused before any work too.
      *
      * @param \Throwable $error The failure.
      * @return bool
@@ -240,6 +241,11 @@ class remote_erasure {
     public static function is_refused_before_sending(\Throwable $error): bool {
         $limitclass = '\\aiprovider_datacurso\\local\\request_limit_exceeded';
         if (class_exists($limitclass) && $error instanceof $limitclass) {
+            return true;
+        }
+        // The service refused with 503 because its request counter could not decide, before any work started.
+        $unavailableclass = '\\aiprovider_datacurso\\local\\request_limit_unavailable';
+        if (class_exists($unavailableclass) && $error instanceof $unavailableclass) {
             return true;
         }
         return $error instanceof \moodle_exception
