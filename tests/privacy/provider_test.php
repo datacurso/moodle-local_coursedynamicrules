@@ -56,6 +56,26 @@ final class provider_test extends \advanced_testcase {
     }
 
     /**
+     * CDR-PRIV-001-R2: the user identifier is declared as the pseudonym that leaves the site.
+     *
+     * The plugin writes the real id in its payload, but aiprovider_datacurso replaces it with a stable
+     * pseudonym before sending, so the declaration must not say that the id is what is sent. The context of
+     * the prompt (the AI context saved in Course Creator AI) must be named too.
+     *
+     * @return void
+     */
+    public function test_the_user_identifier_is_declared_as_a_pseudonym(): void {
+        $userid = get_string('privacy:metadata:datacurso_ai:userid', 'local_coursedynamicrules');
+        $this->assertStringContainsString('pseudonym', $userid);
+        $this->assertStringContainsString('never leaves the site', $userid);
+        $this->assertStringNotContainsString('The id of the user', $userid);
+
+        $instructions = get_string('privacy:metadata:datacurso_ai:instructions', 'local_coursedynamicrules');
+        $this->assertStringContainsString('Course Creator AI', $instructions);
+        $this->assertStringNotContainsString('still carries the user id', $instructions);
+    }
+
+    /**
      * CDR-PRIV-001-R2: the key a generated activity carries in its ID number is declared.
      *
      * The key is an HMAC of the action and the student's id (aiactivity_key), so it is personal data
