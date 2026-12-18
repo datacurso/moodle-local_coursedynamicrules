@@ -24,7 +24,9 @@ use local_coursedynamicrules\core\action;
 use local_coursedynamicrules\core\rule;
 use local_coursedynamicrules\form\actions\createaiactivity_form;
 use local_coursedynamicrules\helper\component_renderer;
+use local_coursedynamicrules\helper\course_students;
 use local_coursedynamicrules\local\aiactivity_key;
+use local_coursedynamicrules\local\limit_refusal;
 use local_coursedynamicrules\local\payload_anonymizer;
 use local_coursedynamicrules\local\remote_erasure;
 use local_coursegen\ai_context;
@@ -96,6 +98,13 @@ class createaiactivity_action extends action {
             return;
         }
 
+        // The activity is for students: a teacher walked by the rule gets none and spends no AI request.
+        if (!course_students::is_student((int) $courseid, (int) $userid)) {
+            mtrace("local_coursedynamicrules createaiactivity skipped: user {$userid} is not a student of "
+                . "course {$courseid}.");
+            return;
+        }
+
         // One activity per action and student (CDR-SEC-006). Every trigger can fire again - a
         // regrade, a completion ticked back on, the next period of a periodic rule - and two cron
         // processes can run the same rule at once. The lock serialises generation for this student;
@@ -121,6 +130,13 @@ class createaiactivity_action extends action {
             require_once($CFG->dirroot . '/course/modlib.php');
 
             if ($this->generated_module_exists((int) $courseid, (int) $userid, $key)) {
+                return;
+            }
+
+            // The limit named a moment for this student that has not come yet: the service would only refuse again.
+            if (limit_refusal::must_wait((int) $this->get_ruleid(), (int) $userid)) {
+                mtrace("local_coursedynamicrules createaiactivity waits: the AI request limit names a retry time "
+                    . "that has not come (action {$actionid}, user {$userid}); retry later.");
                 return;
             }
 
@@ -180,6 +196,11 @@ class createaiactivity_action extends action {
             $baseurl = get_config('local_coursegen', 'datacurso_service_url') ?: null;
             $baseurleu = get_config('local_coursegen', 'datacurso_service_url_eu') ?: null;
             $client = $this->get_api_client($baseurl, $baseurleu);
+            // The request is logged in the course of the rule and for the student it is made for, not
+            // for the administrator cron runs as.
+            if (method_exists($client, 'set_audit_context')) {
+                $client->set_audit_context(\context_course::instance((int) $courseid), (int) $userid);
+            }
 
             // From the call on, the course service may keep a thread for this student - the
             // instructions, the request configuration and, later, the generated activity - whatever
@@ -334,7 +355,49 @@ class createaiactivity_action extends action {
 
             set_coursemodule_visible($newcm->coursemodule, 1);
             rebuild_course_cache($courseid, true);
+
+            // A run that worked re-arms the notice of the teachers for the next refusal.
+            limit_refusal::clear_notice((int) $this->get_ruleid());
+            limit_refusal::clear_retry((int) $this->get_ruleid(), (int) $userid);
         } catch (\Throwable $e) {
+            if (limit_refusal::is_refusal($e)) {
+                // The AI request limit refused the call: nothing was sent and nothing was created, so
+                // this is not a failure. The action runs again on a later run of the rule.
+                mtrace("local_coursedynamicrules createaiactivity not sent: the AI request limit was reached "
+                    . "(action {$actionid}, user {$userid}); it is retried on a later run.");
+                if ($requestid !== null) {
+                    self::settle_failed_request(
+                        $e,
+                        $requestid,
+                        $threadid,
+                        $actionid,
+                        (int) $courseid,
+                        (int) $userid,
+                        $clientrequestid
+                    );
+                }
+                limit_refusal::remember_retry_at((int) $this->get_ruleid(), (int) $userid, $e);
+                limit_refusal::notify_teachers_once((int) $this->get_ruleid(), (int) $courseid, $e);
+                return;
+            }
+            if (limit_refusal::is_in_progress($e)) {
+                // A request of this student is still running: nothing was sent or created, so this is a passing
+                // condition. Nobody is told and the action runs again on a later run of the rule.
+                mtrace("local_coursedynamicrules createaiactivity not sent: a request of the user is still running "
+                    . "(action {$actionid}, user {$userid}); it is retried on a later run.");
+                if ($requestid !== null) {
+                    self::settle_failed_request(
+                        $e,
+                        $requestid,
+                        $threadid,
+                        $actionid,
+                        (int) $courseid,
+                        (int) $userid,
+                        $clientrequestid
+                    );
+                }
+                return;
+            }
             // The task log keeps a durable record even with debugging off: a failed PAID
             // generation must never be invisible (final-review finding - the same silence this
             // release's changelog criticizes about the 1.8.x breakage).

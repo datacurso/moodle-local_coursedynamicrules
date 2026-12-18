@@ -191,6 +191,8 @@ $string['licensekeycompany'] = 'Clave de licencia para: {$a}';
 $string['licensekeycompany_desc'] = 'Clave de licencia requerida para usar este complemento para la empresa: {$a}';
 $string['licensekeyinvalid'] = 'La clave de licencia ha caducado o no es válida. Vaya a <a href="https://shop.datacurso.com/clientarea.php" target="_blank">Shop Datacurso</a> para renovarla o comprar una nueva.';
 $string['licensekeyvalid'] = 'La clave de licencia es válida';
+$string['limitnotice_body'] = 'Se alcanzó el límite de solicitudes de IA de este sitio, por lo que la regla "{$a->rule}" del curso "{$a->course}" no pudo crear la actividad de refuerzo con IA para algunos estudiantes. No se envió nada al servicio de IA por ellos y la regla vuelve a intentarlo en una ejecución posterior, cuando el límite lo permita (el próximo intento es posible desde: {$a->retry}). El administrador del sitio puede revisar el límite en los ajustes del proveedor Datacurso AI. No recibirá este aviso de nuevo hasta que la regla haya funcionado una vez.';
+$string['limitnotice_subject'] = 'Smart Rules AI: el límite de solicitudes de IA dejó sin ejecutar la regla "{$a->rule}"';
 $string['messagebody'] = 'Cuerpo';
 $string['messagebody_help'] = 'Se pueden incluir los siguientes marcadores en el mensaje:
 
