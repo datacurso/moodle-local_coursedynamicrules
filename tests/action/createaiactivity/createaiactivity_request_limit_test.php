@@ -241,6 +241,85 @@ final class createaiactivity_request_limit_test extends \advanced_testcase {
     }
 
     /**
+     * The notice is written for the teacher who receives it: the language and the time zone of the teacher, not
+     * the ones of the background process that sends it.
+     */
+    public function test_the_notice_uses_the_language_and_time_zone_of_the_teacher(): void {
+        global $CFG;
+        [$course, $student] = $this->create_scenario();
+        $this->simulate_cron_in_spanish();
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher', [
+            'lang' => 'en',
+            'timezone' => 'America/Bogota',
+        ]);
+        testable_createaiactivity_action::$client = $this->client(function () {
+            throw $this->refusal();
+        });
+        $sink = $this->redirectMessages();
+
+        $this->run_action($course, $student);
+
+        $messages = array_values(array_filter(
+            $sink->get_messages(),
+            fn($message) => (int) $message->useridto === (int) $teacher->id
+        ));
+        $this->assertCount(1, $messages);
+        $this->assertStringContainsString('AI request limit', $messages[0]->fullmessage);
+        $this->assertStringContainsString('1 January 2030, 6:00 AM', $messages[0]->fullmessage);
+        $this->assertStringContainsString('AI request limit', $messages[0]->subject);
+        $this->assertSame('es', $CFG->lang, 'The process language is restored after the notice.');
+    }
+
+    /**
+     * A teacher who reads Spanish keeps getting the notice in Spanish.
+     */
+    public function test_the_notice_of_a_spanish_teacher_is_in_spanish(): void {
+        global $DB;
+        [$course, $student] = $this->create_scenario();
+        $this->simulate_cron_in_spanish();
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher', [
+            'timezone' => 'America/Bogota',
+        ]);
+        $DB->set_field('user', 'lang', 'es', ['id' => $teacher->id]);
+        testable_createaiactivity_action::$client = $this->client(function () {
+            throw $this->refusal();
+        });
+        $sink = $this->redirectMessages();
+
+        $this->run_action($course, $student);
+
+        $messages = array_values(array_filter(
+            $sink->get_messages(),
+            fn($message) => (int) $message->useridto === (int) $teacher->id
+        ));
+        $this->assertCount(1, $messages);
+        $this->assertStringContainsString('límite de solicitudes de IA', $messages[0]->fullmessage);
+        $this->assertStringContainsString('06:00', $messages[0]->fullmessage);
+    }
+
+    /**
+     * Make the process run like the cron of a Spanish site on a server in London: Spanish, London time, nobody logged in.
+     *
+     * @return void
+     */
+    private function simulate_cron_in_spanish(): void {
+        global $CFG;
+        $langdir = $CFG->dataroot . '/lang/es';
+        if (!is_dir($langdir)) {
+            mkdir($langdir, $CFG->directorypermissions, true);
+        }
+        file_put_contents(
+            $langdir . '/langconfig.php',
+            "<?php\n\$string['thislanguage'] = 'Espanol';\n\$string['thislanguageint'] = 'Spanish';\n"
+            . "\$string['strftimedatetime'] = '%d de %B de %Y, %H:%M';\n"
+        );
+        get_string_manager()->reset_caches();
+        $CFG->lang = 'es';
+        $CFG->timezone = 'Europe/London';
+        $this->setUser(0);
+    }
+
+    /**
      * After a run that worked, a new refusal is notified again.
      */
     public function test_a_run_that_worked_rearms_the_notice(): void {

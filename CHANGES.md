@@ -1,6 +1,7 @@
 ## Unreleased
 
 ## Fixed
+- **The limit notice to the teachers is written for each teacher**: the text of the notice and the moment the student may try again were built in the background process, so a teacher who reads English on a Spanish site received it in Spanish and with the server time zone. Each notice now uses the language and the time zone of its recipient (the moment comes from the refusal as a number, not as a text written by the process). Tests: `tests/action/createaiactivity/createaiactivity_request_limit_test.php`
 - **The refusal check no longer names a provider class that an older provider lacks**: telling a request counter that could not decide apart by its class now looks the class up by name, so a site with an older provider keeps working and the guard test that only the provider guard names provider classes passes again. Tests: `tests/local/provider_dependency_test.php`
 - **A request counter that could not decide is treated as a passing refusal**: when the Datacurso services refuse an AI call because their request counter is unavailable, nothing was sent, so the action is retried on a later run and nobody is told, like a request still in progress. A license over its site limit and a refused signature keep the usual failure path, with the provider message in the task log. Tests: `tests/action/createaiactivity/createaiactivity_request_limit_test.php`
 - **The AI reinforcement action respects the AI request limit (milestone 529)**

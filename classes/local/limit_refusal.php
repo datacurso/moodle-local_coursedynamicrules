@@ -159,23 +159,43 @@ final class limit_refusal {
                 // Marked before sending: a failure while sending must not turn into a message per student.
                 set_config(self::config_name($ruleid), time(), 'local_coursedynamicrules');
 
+                $resetat = property_exists($error, 'resetat') && is_int($error->resetat) ? $error->resetat : 0;
                 $a = (object) [
                     'rule' => format_string($rule->name ?? '', true, ['context' => \context_course::instance($courseid)]),
                     'course' => format_string($course->fullname, true, ['context' => \context_course::instance($courseid)]),
                     'retry' => is_string($error->a ?? null) ? $error->a : '',
                 ];
                 $sent = 0;
-                foreach (self::teachers($courseid) as $teacher) {
+                foreach (self::teachers($courseid) as $teacherid) {
+                    $teacher = \core_user::get_user($teacherid);
+                    if (!$teacher || $teacher->deleted) {
+                        continue;
+                    }
+                    // Each notice is written in the language and time zone of its recipient, not of the process.
+                    [$subject, $body] = self::in_language_of($teacher, function () use ($a, $resetat, $teacher) {
+                        $text = clone $a;
+                        if ($resetat > 0) {
+                            $text->retry = userdate(
+                                $resetat,
+                                get_string('strftimedatetime', 'langconfig'),
+                                \core_date::get_user_timezone($teacher)
+                            );
+                        }
+                        return [
+                            get_string('limitnotice_subject', 'local_coursedynamicrules', $text),
+                            get_string('limitnotice_body', 'local_coursedynamicrules', $text),
+                        ];
+                    });
                     $message = new \core\message\message();
                     $message->component = 'local_coursedynamicrules';
                     $message->name = 'smart_rules_ai_notification';
                     $message->userfrom = \core_user::get_support_user();
                     $message->userto = $teacher;
-                    $message->subject = get_string('limitnotice_subject', 'local_coursedynamicrules', $a);
-                    $message->fullmessage = get_string('limitnotice_body', 'local_coursedynamicrules', $a);
+                    $message->subject = $subject;
+                    $message->fullmessage = $body;
                     $message->fullmessageformat = FORMAT_PLAIN;
                     $message->fullmessagehtml = '';
-                    $message->smallmessage = get_string('limitnotice_subject', 'local_coursedynamicrules', $a);
+                    $message->smallmessage = $subject;
                     $message->notification = 1;
                     $message->courseid = $courseid;
                     if (message_send($message)) {
@@ -189,6 +209,22 @@ final class limit_refusal {
         } catch (\Throwable $e) {
             mtrace('local_coursedynamicrules could not notify the limit refusal: ' . $e->getMessage());
             return 0;
+        }
+    }
+
+    /**
+     * Run a callable with the interface language of a user, then restore the language of the process.
+     *
+     * @param \stdClass $user The recipient.
+     * @param callable $build Builds what depends on the language.
+     * @return mixed What the callable returns.
+     */
+    private static function in_language_of(\stdClass $user, callable $build): mixed {
+        $previous = force_current_language((string) ($user->lang ?? ''));
+        try {
+            return $build();
+        } finally {
+            force_current_language($previous);
         }
     }
 
