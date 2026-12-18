@@ -1,5 +1,10 @@
 ## Unreleased
 
+
+## 1.8.16
+
+Request limit v2, privacy fixes and clearer messages when the AI usage limit is reached. The AI provider now words the refusals in plain language and tells the moment to try again as "today at 9:03 PM", "tomorrow at 8:00 AM" or "on Monday 21 December at 8:00 AM", in the time zone and language of the user, without the year.
+
 ## Fixed
 - **The limit notice to the teachers is written for each teacher**: the text of the notice and the moment the student may try again were built in the background process, so a teacher who reads English on a Spanish site received it in Spanish and with the server time zone. Each notice now uses the language and the time zone of its recipient (the moment comes from the refusal as a number, not as a text written by the process). Tests: `tests/action/createaiactivity/createaiactivity_request_limit_test.php`
 - **The refusal check no longer names a provider class that an older provider lacks**: telling a request counter that could not decide apart by its class now looks the class up by name, so a site with an older provider keeps working and the guard test that only the provider guard names provider classes passes again. Tests: `tests/local/provider_dependency_test.php`
