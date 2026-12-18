@@ -129,6 +129,94 @@ final class limit_refusal {
     }
 
     /**
+     * Whether a wait of the student is stored, for any rule.
+     *
+     * @param int $userid The student.
+     * @return bool
+     */
+    public static function has_retry_of(int $userid): bool {
+        return self::stored_retry_names($userid, null) !== [];
+    }
+
+    /**
+     * Forget the waits of a student, for every rule or only for the rules of one course.
+     *
+     * @param int $userid The student.
+     * @param int|null $courseid The course whose rules are cleared, or null for every rule.
+     * @return void
+     */
+    public static function forget_user(int $userid, ?int $courseid = null): void {
+        $ruleids = null;
+        if ($courseid !== null) {
+            $ruleids = self::rule_ids_of_course($courseid);
+        }
+        self::unset_names(self::stored_retry_names($userid, $ruleids));
+    }
+
+    /**
+     * Forget the waits of every student for the rules of a course.
+     *
+     * @param int $courseid The course.
+     * @return void
+     */
+    public static function forget_course(int $courseid): void {
+        $ruleids = self::rule_ids_of_course($courseid);
+        self::unset_names(self::stored_retry_names(null, $ruleids));
+    }
+
+    /**
+     * Ids of the rules of a course.
+     *
+     * @param int $courseid The course.
+     * @return int[]
+     */
+    private static function rule_ids_of_course(int $courseid): array {
+        global $DB;
+        $ids = $DB->get_fieldset('local_coursedynamicrules_rule', 'id', ['courseid' => $courseid]);
+        return array_map('intval', $ids);
+    }
+
+    /**
+     * Names of the stored waits that match a student and a set of rules.
+     *
+     * @param int|null $userid The student, or null for any.
+     * @param int[]|null $ruleids The rules, or null for any.
+     * @return string[]
+     */
+    private static function stored_retry_names(?int $userid, ?array $ruleids): array {
+        global $DB;
+        $like = $DB->sql_like('name', ':name', true, true, false, '\\');
+        $params = ['plugin' => 'local_coursedynamicrules', 'name' => $DB->sql_like_escape('limitretry_') . '%'];
+        $names = $DB->get_fieldset_select('config_plugins', 'name', "plugin = :plugin AND $like", $params);
+        $matching = [];
+        foreach ($names as $name) {
+            if (!preg_match('/^limitretry_(\d+)_(\d+)$/', $name, $parts)) {
+                continue;
+            }
+            if ($userid !== null && (int) $parts[2] !== $userid) {
+                continue;
+            }
+            if ($ruleids !== null && !in_array((int) $parts[1], $ruleids, true)) {
+                continue;
+            }
+            $matching[] = $name;
+        }
+        return $matching;
+    }
+
+    /**
+     * Remove stored settings of the plugin by name.
+     *
+     * @param string[] $names The names.
+     * @return void
+     */
+    private static function unset_names(array $names): void {
+        foreach ($names as $name) {
+            unset_config($name, 'local_coursedynamicrules');
+        }
+    }
+
+    /**
      * Tell the teachers of the course that the limit left a rule action unexecuted, once per refusal streak.
      *
      * Never throws: the caller is already handling the refusal.

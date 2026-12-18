@@ -23,6 +23,7 @@ use core_privacy\local\request\contextlist;
 use core_privacy\local\request\userlist;
 use core_privacy\local\request\writer;
 use core_privacy\local\request\transform;
+use local_coursedynamicrules\local\limit_refusal;
 use local_coursedynamicrules\local\owned_gate_eraser;
 use local_coursedynamicrules\local\provider_dependency;
 use local_coursedynamicrules\local\remote_erasure;
@@ -347,6 +348,16 @@ class provider implements
             ],
             'privacy:metadata:local_coursedynamicrules_restnote'
         );
+        // The moment a student may try an AI action again after the request limit refused it. The name
+        // carries the rule and the student; the value is that moment, and it is kept for one day at most.
+        $collection->add_database_table(
+            'config_plugins',
+            [
+                'name' => 'privacy:metadata:config_plugins:name',
+                'value' => 'privacy:metadata:config_plugins:value',
+            ],
+            'privacy:metadata:config_plugins'
+        );
         $collection->add_external_location_link(
             'datacurso_course_service',
             [
@@ -406,6 +417,10 @@ class provider implements
             ['userlevel' => CONTEXT_USER, 'userid' => $userid, 'requestuserid' => $userid]
         );
 
+        if (limit_refusal::has_retry_of($userid)) {
+            $contextlist->add_user_context($userid);
+        }
+
         // The modules whose restriction a restore could not attribute, noted for the user (CDR-PRIV-002-R2).
         $cmids = array_values(array_unique(array_merge(
             owned_gate_eraser::modules_holding($userid),
@@ -445,8 +460,9 @@ class provider implements
             return;
         }
         if ((int) $context->contextlevel === CONTEXT_USER) {
-            if (remote_erasure::orphaned_requests_of((int) $context->instanceid) !== []) {
-                $userlist->add_user((int) $context->instanceid);
+            $owner = (int) $context->instanceid;
+            if (remote_erasure::orphaned_requests_of($owner) !== [] || limit_refusal::has_retry_of($owner)) {
+                $userlist->add_user($owner);
             }
             return;
         }
@@ -590,11 +606,13 @@ class provider implements
             foreach ($contextlist->get_contexts() as $context) {
                 if ((int) $context->contextlevel === CONTEXT_COURSE) {
                     $requestcourseids[] = (int) $context->instanceid;
+                    limit_refusal::forget_user($userid, (int) $context->instanceid);
                     continue;
                 }
                 if ((int) $context->contextlevel === CONTEXT_USER) {
                     if ((int) $context->instanceid === $userid) {
                         $requestcourseids = array_merge($requestcourseids, self::orphaned_courses_of($userid));
+                        limit_refusal::forget_user($userid);
                     }
                     continue;
                 }
@@ -631,6 +649,7 @@ class provider implements
         if ((int) $context->contextlevel === CONTEXT_COURSE) {
             foreach ($userlist->get_userids() as $userid) {
                 self::erase_remote_requests((int) $userid, [(int) $context->instanceid]);
+                limit_refusal::forget_user((int) $userid, (int) $context->instanceid);
             }
             return;
         }
@@ -638,6 +657,7 @@ class provider implements
             $userid = (int) $context->instanceid;
             if (in_array($userid, array_map('intval', $userlist->get_userids()), true)) {
                 self::erase_remote_requests($userid, self::orphaned_courses_of($userid));
+                limit_refusal::forget_user($userid);
             }
             return;
         }
@@ -669,11 +689,13 @@ class provider implements
             foreach (remote_erasure::users_in_course((int) $context->instanceid) as $userid) {
                 self::erase_remote_requests($userid, [(int) $context->instanceid]);
             }
+            limit_refusal::forget_course((int) $context->instanceid);
             return;
         }
         if ((int) $context->contextlevel === CONTEXT_USER) {
             $userid = (int) $context->instanceid;
             self::erase_remote_requests($userid, self::orphaned_courses_of($userid));
+            limit_refusal::forget_user($userid);
             return;
         }
         if ((int) $context->contextlevel === CONTEXT_MODULE) {
