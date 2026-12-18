@@ -235,6 +235,29 @@ final class outgoing_request_test extends \advanced_testcase {
     }
 
     /**
+     * The plugin itself hands over the pseudonym of the student, never the Moodle id.
+     *
+     * CDR-PRIV-001-R2. The transport would replace a raw id anyway, but the plugin must not rely on it: the body
+     * it builds already carries the shared site-scoped pseudonym (the same mechanism as Tutor AI, Forum AI and
+     * Assign AI), so the raw id is not in the request at any step, and the transport keeps it as it is.
+     *
+     * @return void
+     */
+    public function test_the_plugin_hands_over_the_pseudonym_not_the_moodle_id(): void {
+        $this->require_ai_stack();
+        $this->resetAfterTest(true);
+
+        [$client, $student] = $this->run_action(true);
+
+        $expected = \aiprovider_datacurso\local\outbound_privacy::pseudonymise_userid((int) $student->id);
+        $this->assertNotSame((string) $student->id, $expected, 'Sanity: the pseudonym is not the raw id.');
+        foreach (['/activity/init', '/activity/feedback'] as $path) {
+            $this->assertSame($expected, (string) $client->handed_to($path)[0]['body']['userid'], $path);
+            $this->assertSame($expected, (string) $client->wire_to($path)[0]['body']['userid'], $path);
+        }
+    }
+
+    /**
      * The userid on the wire is the student's, never the user the task runs as.
      *
      * CDR-PRIV-001-R2. Under cron the session user is the administrator, and the transport falls back

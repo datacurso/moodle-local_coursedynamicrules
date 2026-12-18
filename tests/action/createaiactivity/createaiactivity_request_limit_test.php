@@ -554,7 +554,7 @@ final class createaiactivity_request_limit_test extends \advanced_testcase {
 
         $this->run_action($course, $student);
 
-        $this->assertSame((string) $student->id, $body['userid']);
+        $this->assertSame(\aiprovider_datacurso\local\outbound_privacy::pseudonymise_userid((int) $student->id), $body['userid']);
         $this->assertSame('local_coursedynamicrules', $body['service_id']);
         $this->assertSame((int) \context_course::instance($course->id)->id, (int) $audit[0]->id);
         $this->assertSame((int) $student->id, $audit[1]);

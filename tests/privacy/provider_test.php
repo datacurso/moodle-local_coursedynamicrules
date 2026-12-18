@@ -69,6 +69,9 @@ final class provider_test extends \advanced_testcase {
         $this->assertStringContainsString('pseudonym', $userid);
         $this->assertStringContainsString('never leaves the site', $userid);
         $this->assertStringNotContainsString('The id of the user', $userid);
+        // The plugin itself builds the pseudonym; it no longer writes the real id for the transport to replace.
+        $this->assertStringNotContainsString('writes the real id', $userid);
+        $this->assertStringContainsString('builds', $userid);
 
         $instructions = get_string('privacy:metadata:datacurso_ai:instructions', 'local_coursedynamicrules');
         $this->assertStringContainsString('Course Creator AI', $instructions);

@@ -167,9 +167,10 @@ class createaiactivity_action extends action {
                 'instructions' => $instructions,
                 'lang' => $this->resolve_request_language($user, $course),
                 'with_images' => $generateimages,
-                // The student's id, sent explicitly for billing: without it the transport falls
-                // back to $USER, which under cron is the administrator.
-                'userid' => (string) $userid,
+                // The student, sent explicitly for billing as the site-scoped pseudonym of the AI provider
+                // (CDR-PRIV-001-R2), never the Moodle id: without a userid the transport falls back to
+                // $USER, which under cron is the administrator.
+                'userid' => $this->pseudonym_of((int) $userid),
                 // Rules run unattended from cron: nobody can approve the plan.
                 'auto_approve' => true,
                 // Billing identity: consumption belongs to SmartRules, not coursegen.
@@ -255,7 +256,7 @@ class createaiactivity_action extends action {
                     'approval_status' => 'accept',
                     'instruction' => '',
                     // Explicit: under cron the provider would otherwise bill $USER, the administrator.
-                    'userid' => (string) $userid,
+                    'userid' => $this->pseudonym_of((int) $userid),
                 ]);
                 $approvals++;
                 $stage = 'stream';
@@ -653,6 +654,20 @@ class createaiactivity_action extends action {
         }
 
         return $description;
+    }
+
+    /**
+     * The pseudonym the Datacurso services know a student by.
+     *
+     * The shared site-scoped pseudonym of aiprovider_datacurso, the same value it puts in every request of the
+     * suite and the one a privacy request quotes to the services, so the Moodle id of the student is not in the
+     * body this plugin builds.
+     *
+     * @param int $userid Moodle user id.
+     * @return string 32-character hexadecimal token.
+     */
+    protected function pseudonym_of(int $userid): string {
+        return \aiprovider_datacurso\local\outbound_privacy::pseudonymise_userid($userid);
     }
 
     /**
