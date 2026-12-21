@@ -105,6 +105,20 @@ final class provider_dependency {
     }
 
     /**
+     * The site-scoped pseudonym the Datacurso services know a user by.
+     *
+     * It is the value the provider puts in every request of the suite, so the Moodle id of the user is not in
+     * the body this plugin builds. The class is named as a string so a provider without it does not break this file.
+     *
+     * @param int $userid Moodle user id.
+     * @return string 32-character hexadecimal token.
+     */
+    public static function pseudonymise_userid(int $userid): string {
+        $privacy = '\\aiprovider_datacurso\\' . 'local\\outbound_privacy';
+        return $privacy::pseudonymise_userid($userid);
+    }
+
+    /**
      * Force the provider availability in unit tests, to simulate a provider older than 1.7.0.
      *
      * @param bool|null $available Forced value, or null to detect the real provider again.

@@ -667,7 +667,7 @@ class createaiactivity_action extends action {
      * @return string 32-character hexadecimal token.
      */
     protected function pseudonym_of(int $userid): string {
-        return \aiprovider_datacurso\local\outbound_privacy::pseudonymise_userid($userid);
+        return \local_coursedynamicrules\local\provider_dependency::pseudonymise_userid($userid);
     }
 
     /**
