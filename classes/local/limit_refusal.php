@@ -56,7 +56,8 @@ final class limit_refusal {
      *
      * That is a passing condition, not a limit reached: the teachers are not told and the action is retried. The
      * provider raises the refusal of an unavailable counter under the code of its generic HTTP error, so it is told
-     * apart by its class too, named as a string so an older provider without that class does not break this plugin. A license over its site limit or a signature that was not accepted do not pass on their
+     * apart by its class too, named as a string so an older provider without that class does not break this plugin.
+     * A license over its site limit or a signature that was not accepted do not pass on their
      * own, so they are not here and keep the usual failure path.
      *
      * @param \Throwable $error The failure.
