@@ -25,6 +25,7 @@ use core_privacy\local\request\writer;
 use core_privacy\local\request\transform;
 use local_coursedynamicrules\local\limit_refusal;
 use local_coursedynamicrules\local\availability_lock;
+use local_coursedynamicrules\local\generated_text_eraser;
 use local_coursedynamicrules\local\owned_gate_eraser;
 use local_coursedynamicrules\local\pending_writes;
 use local_coursedynamicrules\local\provider_dependency;
@@ -215,6 +216,9 @@ class provider implements
     /** @var bool Whether an erasure of the current call found a module busy. */
     private static $pending = false;
 
+    /** @var \moodle_exception|null The first text of the current call that could not be written. */
+    private static $textfailure = null;
+
     /**
      * Describe the personal data leaving Moodle for external processing.
      *
@@ -381,7 +385,8 @@ class provider implements
         $cmids = array_values(array_unique(array_merge(
             owned_gate_eraser::modules_holding($userid),
             user_restriction_eraser::modules_naming($userid),
-            restore_note::modules_of($userid)
+            restore_note::modules_of($userid),
+            generated_text_eraser::modules_generated_for($userid)
         )));
         if ($cmids === []) {
             return $contextlist;
@@ -765,12 +770,24 @@ class provider implements
             return null;
         }
         $cmid = (int) $context->instanceid;
+        // First, and outside the lock: the key and the restriction erased below are what proves the activity
+        // was generated for the person, and its text is not part of its restrictions.
+        $textcourseid = null;
+        try {
+            $textcourseid = generated_text_eraser::erase($cmid, $userids ?? self::users_of_module($cmid));
+        } catch (\moodle_exception $e) {
+            // Raised at the end of the request, once everything else is erased.
+            self::$textfailure = self::$textfailure ?? $e;
+        }
         $courseid = null;
         $done = availability_lock::run($cmid, static function () use ($cmid, $userids, &$courseid): void {
             $courseid = self::erase_module($cmid, $userids);
         });
         if ($done) {
-            return $courseid;
+            return $courseid ?? $textcourseid;
+        }
+        if ($textcourseid !== null) {
+            rebuild_course_cache($textcourseid, true);
         }
         // Not made: recorded, so it is made later, and the caller must not report it done.
         pending_writes::record($cmid, $userids ?? self::users_of_module($cmid), pending_writes::ERASE);
@@ -789,7 +806,8 @@ class provider implements
     private static function users_of_module(int $cmid): array {
         return array_values(array_unique(array_merge(
             user_restriction_eraser::users_in_module($cmid),
-            owned_gate_eraser::users_in_module($cmid)
+            owned_gate_eraser::users_in_module($cmid),
+            generated_text_eraser::users_of_module($cmid)
         )));
     }
 
@@ -802,7 +820,12 @@ class provider implements
      * @return void
      */
     private static function raise_if_pending(): void {
+        $textfailure = self::$textfailure;
+        self::$textfailure = null;
         if (!self::$pending) {
+            if ($textfailure !== null) {
+                throw $textfailure;
+            }
             return;
         }
         self::$pending = false;

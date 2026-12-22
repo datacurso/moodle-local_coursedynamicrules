@@ -321,6 +321,7 @@ Use this action to enable specific activities in the course for users who meet t
 
 The plugin changes the access restrictions of an activity one writer at a time (a lock per activity, waited for up to 30 seconds). When an activity is busy:
 
+- A privacy erasure, or the deletion of an account, replaces the student's name, email, username and ID number with a neutral word in the text of the AI activities generated for them; the activity is kept. A name changed after the activity was generated, files and the site logs are not covered.
 - A privacy erasure records what is pending, ends with an error (so the data protection officer is told it is not finished) and a background task completes it.
 - A grant of a rule, or the restriction added when a rule is activated, is recorded and written by the same background task.
 - Saving or deleting an action or a rule changes nothing and asks you to try again.
