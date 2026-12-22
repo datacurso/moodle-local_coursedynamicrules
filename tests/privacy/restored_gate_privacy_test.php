@@ -147,11 +147,8 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
 
         $root = json_decode((string) $DB->get_field('course_modules', 'availability', ['id' => $newcmid]));
         $this->assertSame([], array_map('intval', (array) $root->c[0]->userids), 'The plugin\'s gate still lists the student.');
-        $this->assertSame(
-            [(int) $student->id],
-            array_map('intval', (array) $root->c[1]->userids),
-            'An erasure approved for this plugin removed the student from the teacher\'s restriction.'
-        );
+        $this->assertSame([], array_map('intval', (array) $root->c[1]->userids), 'The teacher\'s copy still names the student.');
+        $this->assertSame('completion', $root->c[2]->type, 'The teacher\'s other condition changed.');
     }
 
     /**
@@ -198,11 +195,7 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
         $contextids = array_map('intval', provider::get_contexts_for_userid((int) $student->id)->get_contextids());
         provider::delete_data_for_user(new approved_contextlist($student, 'local_coursedynamicrules', $contextids));
         $availability = (string) $DB->get_field('course_modules', 'availability', ['id' => $newcmid]);
-        $this->assertSame(
-            [(int) $student->id, (int) $student->id],
-            $this->ids_in($availability),
-            'An erasure approved for this plugin removed the student from a restriction it cannot prove it wrote.'
-        );
+        $this->assertSame([], $this->ids_in($availability), 'The student\'s id stayed in a restriction after the erasure.');
     }
 
     /**
@@ -319,6 +312,370 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
             [get_string('privacy:export:activityaccess', 'local_coursedynamicrules')]
         );
         $this->assertSame($restoredcm->idnumber, $exported->activitykey ?? null);
+    }
+
+    /**
+     * A restriction nobody can attribute still names the student, so an erasure removes their id (CDR-PRIV-002-R2).
+     *
+     * @return void
+     */
+    public function test_erasure_removes_the_student_node_from_an_unattributed_restriction(): void {
+        [$course, $cmid] = $this->course_with_rule('enableactivity', false);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->set_tree($cmid, [$this->user_node([$student->id])]);
+
+        $this->assertContains(
+            (int) \context_module::instance($cmid)->id,
+            $this->contexts_of($student),
+            'A module naming the student is not in their contextlist.'
+        );
+        $this->erase($student);
+
+        $root = $this->tree_of($cmid);
+        $this->assertSame([], $this->ids_in(json_encode($root)), 'The restriction still names the erased student.');
+        // The emptied condition stays: without it the activity would open to the whole course.
+        $this->assertCount(1, $root->c);
+        $this->assertSame([false], $root->showc);
+        $this->assertNotContains((int) \context_module::instance($cmid)->id, $this->contexts_of($student));
+    }
+
+    /**
+     * Every other condition of the activity is left as it was, and the tree stays valid.
+     *
+     * @return void
+     */
+    public function test_erasure_keeps_the_teachers_other_conditions(): void {
+        [$course, $cmid] = $this->course_with_rule('enableactivity', false);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $date = (object) ['type' => 'date', 'd' => '>=', 't' => 1893456000];
+        $others = $this->user_node([999999]);
+        $this->set_tree($cmid, [$this->user_node([$student->id]), $date, $others]);
+
+        $this->erase($student);
+
+        $root = $this->tree_of($cmid);
+        $this->assertEquals($date, $root->c[1]);
+        $this->assertEquals($others, $root->c[2]);
+        $this->assertCount(count($root->c), $root->showc);
+        new tree($root);
+    }
+
+    /**
+     * A group left holding only the erased student's condition is removed when that changes nobody's access.
+     *
+     * @return void
+     */
+    public function test_erasure_collapses_an_empty_container(): void {
+        [$course, $cmid] = $this->course_with_rule('enableactivity', false);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $date = (object) ['type' => 'date', 'd' => '>=', 't' => 1893456000];
+
+        // "Must not be this student": without them, the group excludes nobody.
+        $negated = tree::get_nested_json([$this->user_node([$student->id])], tree::OP_NOT_OR);
+        $this->set_tree($cmid, [$negated, $date]);
+        $this->erase($student);
+
+        $root = $this->tree_of($cmid);
+        $this->assertEquals([$date], $root->c);
+        $this->assertSame([false], $root->showc, 'The show flags are no longer aligned with the conditions.');
+        new tree($root);
+
+        // Under "any of", a group only the student could pass adds nothing once they are gone.
+        $group = tree::get_nested_json([$this->user_node([$student->id])]);
+        $this->set_availability($cmid, tree::get_root_json([$group, $date], tree::OP_OR, false));
+        $this->erase($student);
+
+        $root = $this->tree_of($cmid);
+        $this->assertEquals([$date], $root->c);
+        $this->assertFalse($root->show);
+        new tree($root);
+    }
+
+    /**
+     * A restriction naming several students loses only the erased one.
+     *
+     * @return void
+     */
+    public function test_erasure_of_one_student_leaves_the_other_students_nodes(): void {
+        [$course, $cmid] = $this->course_with_rule('enableactivity', false);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $other = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->set_tree($cmid, [$this->user_node([$student->id, $other->id]), $this->user_node([$other->id])]);
+
+        $this->erase($student);
+
+        $this->assertSame([(int) $other->id, (int) $other->id], $this->ids_in(json_encode($this->tree_of($cmid))));
+    }
+
+    /**
+     * A tree over the node cap is noted and left as it is, and the other modules are still erased.
+     *
+     * @return void
+     */
+    public function test_erasure_handles_a_tree_over_the_node_cap_without_throwing(): void {
+        global $DB;
+
+        [$course, $cmid] = $this->course_with_rule('enableactivity', false);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $page = $this->getDataGenerator()->create_module('page', ['course' => $course->id]);
+        $nodes = array_fill(0, 2000, $this->user_node([999999]));
+        $nodes[] = $this->user_node([$student->id]);
+        $this->set_tree($cmid, $nodes);
+        $this->set_tree((int) $page->cmid, [$this->user_node([$student->id])]);
+        $before = $DB->get_field('course_modules', 'availability', ['id' => $cmid]);
+
+        $this->erase($student);
+
+        $this->assertSame($before, $DB->get_field('course_modules', 'availability', ['id' => $cmid]));
+        $this->assertSame([], $this->ids_in(json_encode($this->tree_of((int) $page->cmid))));
+        $this->assertTrue($DB->record_exists(
+            'local_coursedynamicrules_restnote',
+            ['cmid' => $cmid, 'userid' => $student->id, 'reason' => 'toolarge']
+        ));
+        $context = \context_module::instance($cmid);
+        provider::export_user_data(new approved_contextlist($student, 'local_coursedynamicrules', [$context->id]));
+        $exported = writer::with_context($context)->get_data(
+            [get_string('privacy:export:restorenote', 'local_coursedynamicrules')]
+        );
+        $this->assertSame('toolarge', $exported->notes[0]->reason ?? null);
+    }
+
+    /**
+     * The export names every activity of the plugin's courses whose restrictions list the student, and nobody else.
+     *
+     * @return void
+     */
+    public function test_export_lists_every_module_that_names_the_student(): void {
+        [$course, $cmid] = $this->course_with_rule('enableactivity', false);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $other = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $second = (int) $this->getDataGenerator()->create_module('page', ['course' => $course->id])->cmid;
+        $third = (int) $this->getDataGenerator()->create_module('page', ['course' => $course->id])->cmid;
+        $this->set_tree($cmid, [$this->user_node([$student->id, $other->id])]);
+        $this->set_tree($second, [$this->user_node([$student->id]), $this->user_node([$student->id])]);
+        $this->set_tree($third, [$this->user_node([$other->id])]);
+
+        $contextids = $this->contexts_of($student);
+        provider::export_user_data(new approved_contextlist($student, 'local_coursedynamicrules', $contextids));
+
+        foreach ([$cmid => 1, $second => 2] as $moduleid => $count) {
+            $context = \context_module::instance($moduleid);
+            $this->assertContains((int) $context->id, $contextids);
+            $exported = writer::with_context($context)->get_data(
+                [get_string('privacy:export:namedrestriction', 'local_coursedynamicrules')]
+            );
+            $this->assertSame(['restrictions', 'whatthismeans'], array_keys((array) $exported));
+            $this->assertSame($count, $exported->restrictions);
+        }
+        $this->assertNotContains((int) \context_module::instance($third)->id, $contextids);
+
+        $userlist = new \core_privacy\local\request\userlist(\context_module::instance($cmid), 'local_coursedynamicrules');
+        provider::get_users_in_context($userlist);
+        $this->assertEqualsCanonicalizing([(int) $student->id, (int) $other->id], $userlist->get_userids());
+
+        provider::delete_data_for_users(new \core_privacy\local\request\approved_userlist(
+            \context_module::instance($cmid),
+            'local_coursedynamicrules',
+            [(int) $student->id]
+        ));
+        $this->assertSame([(int) $other->id], $this->ids_in(json_encode($this->tree_of($cmid))));
+
+        provider::delete_data_for_all_users_in_context(\context_module::instance($third));
+        $this->assertSame([], $this->ids_in(json_encode($this->tree_of($third))));
+    }
+
+    /**
+     * On another site the ids mean nothing, or somebody else: the plugin's restored restrictions lose them.
+     *
+     * @return void
+     */
+    public function test_restore_into_another_site_drops_attributable_gate_nodes(): void {
+        [$newcourseid, $newcmid] = $this->restored_from_another_site();
+
+        $root = $this->tree_of($newcmid);
+        $this->assertSame([], $this->ids_in(json_encode($root)), 'Ids of the source site survived the restore.');
+        $owned = enableactivity_action::owned_user_nodes($root);
+        $this->assertCount(1, $owned, 'The restored restriction was not kept for the rule to write again.');
+        $this->assertSame($this->restored_action_id($newcourseid), enableactivity_action::action_id_of($owned[0]));
+    }
+
+    /**
+     * A copy without user data does not carry the students of the plugin's restrictions, nor the AI key.
+     *
+     * @return void
+     */
+    public function test_restore_without_user_data_drops_attributable_gate_nodes(): void {
+        global $DB;
+
+        [$course, , $actionid] = $this->course_with_rule('createaiactivity', false);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $generated = $this->getDataGenerator()->create_module('page', [
+            'course' => $course->id,
+            'idnumber' => aiactivity_key::for_action_user($actionid, (int) $student->id),
+        ]);
+        $node = enableactivity_action::mark_node($this->user_node([$student->id]), $actionid);
+        $this->set_tree((int) $generated->cmid, [$node]);
+
+        $newcourseid = $this->restore_course($this->backup_course($course), ['users' => false]);
+
+        $restored = $DB->get_records_select(
+            'course_modules',
+            'course = ? AND availability IS NOT NULL',
+            [$newcourseid]
+        );
+        $this->assertCount(1, $restored);
+        $cm = reset($restored);
+        $this->assertSame([], $this->ids_in((string) $cm->availability));
+        $this->assertSame('', (string) $cm->idnumber);
+    }
+
+    /**
+     * The restored rule writes its restriction again, for this site's students only.
+     *
+     * @return void
+     */
+    public function test_rule_rewrites_its_gate_after_such_a_restore(): void {
+        global $DB;
+
+        [$newcourseid, $newcmid] = $this->restored_from_another_site();
+        $newstudent = $this->getDataGenerator()->create_and_enrol(get_course($newcourseid), 'student');
+        $record = $DB->get_record('local_coursedynamicrules_action', ['id' => $this->restored_action_id($newcourseid)]);
+
+        $action = new enableactivity_action($record, $newcourseid);
+        $action->execute((object) ['courseid' => $newcourseid, 'userid' => (int) $newstudent->id]);
+
+        $root = $this->tree_of($newcmid);
+        $this->assertSame([(int) $newstudent->id], $this->ids_in(json_encode($root)));
+        $this->assertCount(1, enableactivity_action::owned_user_nodes($root));
+    }
+
+    /**
+     * A backup that recorded no gate leaves nothing to attribute, and the erasure by id still covers it.
+     *
+     * @return void
+     */
+    public function test_backup_before_1_8_13_is_covered_by_the_erasure_by_id(): void {
+        [$course, $cmid, $actionid] = $this->course_with_rule('enableactivity', true);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $other = $this->getDataGenerator()->create_module('page', ['course' => $course->id]);
+        $gate = enableactivity_action::mark_node($this->user_node([$student->id]), $actionid);
+        $this->set_tree($cmid, [$gate, $this->user_node([$student->id]), $this->completion_on((int) $other->cmid)]);
+
+        $backupid = $this->backup_course($course);
+        $this->strip_from_course_xml($backupid, '#<coursedynamicrules_gates>.*?</coursedynamicrules_gates>#s');
+        $newcourseid = $this->restore_course($backupid);
+        $newcmid = $this->restored_module_of_action($newcourseid);
+        $this->assertNotSame([], $this->ids_in(json_encode($this->tree_of($newcmid))), 'Sanity: the ids were restored.');
+
+        $this->erase($student);
+
+        $this->assertSame([], $this->ids_in(json_encode($this->tree_of($newcmid))));
+    }
+
+    /**
+     * Students are evaluated against the course cache, which an erasure must rebuild.
+     *
+     * @return void
+     */
+    public function test_course_cache_is_rebuilt_after_erasure(): void {
+        [$course, $cmid] = $this->course_with_rule('enableactivity', false);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->set_tree($cmid, [$this->user_node([$student->id])]);
+        $this->assertSame(
+            [(int) $student->id],
+            $this->ids_in((string) get_fast_modinfo($course->id)->get_cm($cmid)->availability)
+        );
+
+        $this->erase($student);
+
+        $this->assertSame([], $this->ids_in((string) get_fast_modinfo($course->id)->get_cm($cmid)->availability));
+    }
+
+    /**
+     * A course whose gate was backed up and restored as if it came from another site.
+     *
+     * @return array [restored course id, restored gated cmid]
+     */
+    private function restored_from_another_site(): array {
+        global $CFG;
+
+        [$course, $cmid, $actionid] = $this->course_with_rule('enableactivity', true);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $other = $this->getDataGenerator()->create_module('page', ['course' => $course->id]);
+        $gate = enableactivity_action::mark_node($this->user_node([$student->id]), $actionid);
+        $this->set_tree($cmid, [$gate, $this->completion_on((int) $other->cmid)]);
+
+        $backupid = $this->backup_course($course);
+        $path = $CFG->tempdir . '/backup/' . $backupid . '/moodle_backup.xml';
+        $xml = preg_replace(
+            '#<original_wwwroot>[^<]*</original_wwwroot>#',
+            '<original_wwwroot>https://another.example.com</original_wwwroot>',
+            (string) file_get_contents($path),
+            -1,
+            $count
+        );
+        $this->assertSame(1, $count);
+        file_put_contents($path, $xml);
+        $newcourseid = $this->restore_course($backupid);
+
+        return [$newcourseid, $this->restored_module_of_action($newcourseid)];
+    }
+
+    /**
+     * A user restriction as a teacher writes it.
+     *
+     * @param array $userids The users it names.
+     * @return \stdClass
+     */
+    private function user_node(array $userids): \stdClass {
+        return (object) ['type' => 'user', 'userids' => array_map('intval', $userids)];
+    }
+
+    /**
+     * The contexts the provider reports for a user.
+     *
+     * @param \stdClass $user The user.
+     * @return int[]
+     */
+    private function contexts_of(\stdClass $user): array {
+        return array_map('intval', provider::get_contexts_for_userid((int) $user->id)->get_contextids());
+    }
+
+    /**
+     * Run an approved erasure of everything the provider reports for a user.
+     *
+     * @param \stdClass $user The user.
+     * @return void
+     */
+    private function erase(\stdClass $user): void {
+        provider::delete_data_for_user(
+            new approved_contextlist($user, 'local_coursedynamicrules', $this->contexts_of($user))
+        );
+    }
+
+    /**
+     * The decoded availability tree of a module.
+     *
+     * @param int $cmid The module.
+     * @return \stdClass
+     */
+    private function tree_of(int $cmid): \stdClass {
+        global $DB;
+
+        return json_decode((string) $DB->get_field('course_modules', 'availability', ['id' => $cmid]));
+    }
+
+    /**
+     * Store a whole availability tree on a module.
+     *
+     * @param int $cmid The module.
+     * @param \stdClass $tree The root.
+     * @return void
+     */
+    private function set_availability(int $cmid, \stdClass $tree): void {
+        global $DB;
+        $DB->set_field('course_modules', 'availability', json_encode($tree), ['id' => $cmid]);
+        rebuild_course_cache((int) $DB->get_field('course_modules', 'course', ['id' => $cmid]), true);
     }
 
     /**
@@ -473,12 +830,14 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
         global $CFG, $USER;
 
         $CFG->backup_file_logger_level = \backup::LOG_NONE;
+        // Keep the extracted folder: the tests edit it before restoring.
+        $CFG->keeptempdirectoriesonbackup = true;
         $bc = new \backup_controller(
             \backup::TYPE_1COURSE,
             $course->id,
             \backup::FORMAT_MOODLE,
             \backup::INTERACTIVE_NO,
-            \backup::MODE_IMPORT,
+            \backup::MODE_GENERAL,
             $USER->id
         );
         $backupid = $bc->get_backupid();

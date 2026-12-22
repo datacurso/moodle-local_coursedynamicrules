@@ -59,19 +59,22 @@ final class backup_restore_round_trip_test extends \advanced_testcase {
      * Backup a course the way core does in its own tests.
      *
      * @param \stdClass $course
+     * @param bool $users Whether the backup carries user data; without it the ids of the rules are not restored.
      * @return string Backup id.
      */
-    private function backup_course(\stdClass $course): string {
+    private function backup_course(\stdClass $course, bool $users = false): string {
         global $CFG, $USER;
 
         $CFG->backup_file_logger_level = \backup::LOG_NONE;
+        // MODE_GENERAL carries the users; keep its folder, the restore reads it.
+        $CFG->keeptempdirectoriesonbackup = true;
 
         $bc = new \backup_controller(
             \backup::TYPE_1COURSE,
             $course->id,
             \backup::FORMAT_MOODLE,
             \backup::INTERACTIVE_NO,
-            \backup::MODE_IMPORT,
+            $users ? \backup::MODE_GENERAL : \backup::MODE_IMPORT,
             $USER->id
         );
         $backupid = $bc->get_backupid();
@@ -452,7 +455,7 @@ final class backup_restore_round_trip_test extends \advanced_testcase {
         );
         rebuild_course_cache($course->id, true);
 
-        $newcourseid = $this->restore_course($this->backup_course($course));
+        $newcourseid = $this->restore_course($this->backup_course($course, true));
 
         $rule = $DB->get_record('local_coursedynamicrules_rule', ['courseid' => $newcourseid], '*', MUST_EXIST);
         $action = $DB->get_record('local_coursedynamicrules_action', ['ruleid' => $rule->id], '*', MUST_EXIST);
@@ -518,7 +521,7 @@ final class backup_restore_round_trip_test extends \advanced_testcase {
         );
         rebuild_course_cache($course->id, true);
 
-        $newcourseid = $this->restore_course($this->backup_course($course));
+        $newcourseid = $this->restore_course($this->backup_course($course, true));
 
         $rule = $DB->get_record('local_coursedynamicrules_rule', ['courseid' => $newcourseid], '*', MUST_EXIST);
         $action = $DB->get_record('local_coursedynamicrules_action', ['ruleid' => $rule->id], '*', MUST_EXIST);

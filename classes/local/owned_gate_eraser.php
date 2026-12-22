@@ -22,8 +22,8 @@ use local_coursedynamicrules\action\enableactivity\enableactivity_action;
 /**
  * Finds and erases the user ids this plugin wrote into {course_modules}.availability.
  *
- * Shared by the privacy provider and the user_deleted observer, so a data-subject request and an
- * ordinary account deletion clean exactly the same nodes. A node is this plugin's when:
+ * Shared by the privacy provider and the user_deleted observer. A data request also reaches the
+ * restrictions this class does not own (user_restriction_eraser). A node is this plugin's when:
  *
  * 1. it carries the plugin's marker and was not merely adopted by a restore
  *    (enableactivity_action::owned_user_nodes()), whatever action type wrote it; or

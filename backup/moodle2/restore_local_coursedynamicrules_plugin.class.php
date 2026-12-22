@@ -399,6 +399,7 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
         $this->readopt_stripped_markers();
         $this->queue_reconciliation();
         $this->rekey_generated_ai_activities();
+        $this->drop_foreign_gate_ids();
         $this->report_restored_components();
     }
 
@@ -630,6 +631,66 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
         \local_coursedynamicrules\action\enableactivity\enableactivity_action::mark_node($nodes[0], $actionid);
 
         return true;
+    }
+
+    /**
+     * Empty the plugin's restrictions when the restored user ids do not stand for this site's students.
+     *
+     * Core does not remap the ids of availability_user, so after a restore from another site, or without
+     * user data, an id names nobody or somebody else (CDR-PRIV-002-R2). Only the restrictions this plugin
+     * can attribute are emptied, of the modules this restore created. The marked node stays, closed, and
+     * the restored rule writes this site's students into it on its next run; the AI activity key, derived
+     * from the source student, is cleared. What could not be attributed keeps its restore note.
+     *
+     * @return void
+     */
+    protected function drop_foreign_gate_ids(): void {
+        global $CFG, $DB;
+
+        $source = (string) ($this->task->get_info()->original_wwwroot ?? '');
+        if ($source === $CFG->wwwroot && $this->get_setting_value('users')) {
+            return;
+        }
+        $courseid = (int) $this->task->get_courseid();
+        $changed = false;
+        foreach ($this->get_restored_course_module_ids() as $cmid) {
+            $cm = $DB->get_record('course_modules', ['id' => $cmid, 'course' => $courseid], 'id, idnumber, availability');
+            $root = $cm ? json_decode((string) $cm->availability) : null;
+            if (!$root instanceof \stdClass) {
+                continue;
+            }
+            $dropped = false;
+            foreach (\local_coursedynamicrules\action\enableactivity\enableactivity_action::owned_user_nodes($root) as $node) {
+                if (\local_coursedynamicrules\local\owned_gate_eraser::userids_of($node) !== []) {
+                    $node->userids = [];
+                    unset($node->userid);
+                    $dropped = true;
+                }
+            }
+            if (!$dropped) {
+                continue;
+            }
+            $encoded = json_encode($root);
+            if (!is_string($encoded)) {
+                continue;
+            }
+            $DB->set_field('course_modules', 'availability', $encoded, ['id' => $cm->id]);
+            if (strpos((string) $cm->idnumber, \local_coursedynamicrules\local\aiactivity_key::PREFIX) === 0) {
+                \local_coursedynamicrules\action\createaiactivity\createaiactivity_action::set_generated_module_key(
+                    (int) $cm->id,
+                    ''
+                );
+            }
+            $changed = true;
+        }
+        if ($changed) {
+            $this->task->log(
+                'local_coursedynamicrules: the restored user ids do not stand for students of this site, so they were '
+                . 'removed from the restrictions of the rules. Each rule writes them again when it next runs.',
+                backup::LOG_INFO
+            );
+            rebuild_course_cache($courseid, true);
+        }
     }
 
     /**
