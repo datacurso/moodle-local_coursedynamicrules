@@ -66,6 +66,19 @@ final class course_service_remote_erasure_client_test extends \advanced_testcase
     }
 
     /**
+     * The service says it erased, but some files could not be removed: the rows stay pending.
+     *
+     * @return void
+     */
+    public function test_an_erasure_with_failed_files_is_not_confirmed(): void {
+        [$erasure] = $this->client(['status' => 'erased', 'files_failed' => 1]);
+
+        $result = $erasure->erase('local_coursedynamicrules', 2, remote_erasure_client::SCOPE_THREADS, ['thread-1']);
+
+        $this->assertFalse($result->confirmed);
+    }
+
+    /**
      * Both scopes send exactly the contract body, as a POST on /privacy/erase.
      *
      * @dataProvider scope_provider

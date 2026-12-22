@@ -23,7 +23,7 @@ use aiprovider_datacurso\httpclient\ai_course_api;
  *
  * It sends POST /privacy/erase through aiprovider_datacurso's course client, the same client and base
  * URL as /activity/init, so the transport pseudonymises the user id and adds site_id, as it does
- * for /activity/init; the site URL is not sent (CDR-PRIV-001-R2). The contract is described in
+ * for /activity/init; a current provider sends no site URL (CDR-PRIV-001-R2). The contract is described in
  * remote_erasure_client.
  *
  * The service takes at most MAX_THREADS thread ids and MAX_THREADS client request ids per call, so
@@ -87,7 +87,8 @@ class course_service_remote_erasure_client implements remote_erasure_client {
                     $body['client_request_ids'] = $keychunk;
                 }
                 $response = $client->request('POST', self::PATH, $body);
-                if (!is_array($response) || ($response['status'] ?? null) !== 'erased') {
+                // Files the service could not remove are still there: not erased, so it is asked again.
+                if (!is_array($response) || ($response['status'] ?? null) !== 'erased' || !empty($response['files_failed'])) {
                     return new remote_erasure_result(false);
                 }
                 // Only a service that understands client_request_ids answers erased_thread_ids.
