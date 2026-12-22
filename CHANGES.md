@@ -3,6 +3,7 @@
 ## Fixed
 - **CDR-PRIV-002-R2: a restore from another site also empties the adopted restrictions**: a restriction whose marker the restore only deduced (backups made before 1.8.13) kept the user ids of the source site. Every restored restriction carrying the plugin's marker is now emptied, and the "deduced" note that listed those ids is removed. Test: `tests/privacy/foreign_restore_ids_test.php` (`test_an_adopted_gate_loses_the_ids_of_another_site`)
 - **CDR-PRIV-002-R2: a privacy erasure and a rule no longer write the same restriction at once**: every read-modify-write of an activity's restrictions now holds a lock per course module (waited for up to 30 seconds). When an activity is busy, an erasure is recorded as pending, fails the request with an error instead of ending as done, and is completed by an ad hoc task; a grant or an activation gate is written later by the same task; saving or deleting an action or rule changes nothing and asks to try again. An erasure also drops a grant still waiting for that person. Pending changes are listed in the privacy export. Test: `tests/local/availability_lock_test.php`
+- **CDR-PRIV-002-R2: an erasure rewrites restriction trees of any size**: trees of more than 2000 nodes were left unchanged and noted while the request ended as done. They are now rewritten like any other, one module at a time (supersedes point (c) of 1.8.16 below). Test: `tests/privacy/restored_gate_privacy_test.php` (`test_erasure_rewrites_a_very_large_tree`)
 
 ## 1.8.16
 

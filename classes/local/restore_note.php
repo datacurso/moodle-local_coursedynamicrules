@@ -41,7 +41,7 @@ class restore_note {
     /** @var string A node was attributed by deduction, which the privacy provider does not trust. */
     public const REASON_INFERRED = 'inferred';
 
-    /** @var string A restriction an erasure could not rewrite, because its tree is too large. */
+    /** @var string A restriction an erasure could not rewrite, because its tree cannot be written back. */
     public const REASON_TOOLARGE = 'toolarge';
 
     /**

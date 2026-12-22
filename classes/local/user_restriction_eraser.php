@@ -31,14 +31,14 @@ use local_coursedynamicrules\action\enableactivity\enableactivity_action;
  * Nothing is removed from a tree with a condition of a type that is not enabled here: core discards it
  * when it loads the tree, so what removing a sibling would do to the access cannot be told.
  *
+ * A tree is rewritten whatever its size, one module at a time, so the request is never reported done with
+ * the person still in it. The work is linear in the tree, which core itself loads on every course page.
+ *
  * @package    local_coursedynamicrules
  * @copyright  2026 Industria Elearning <info@industriaelearning.com>
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class user_restriction_eraser {
-    /** @var int The most nodes a tree may have to be rewritten; a larger one is noted for a manual cleanup. */
-    public const MAX_TREE_NODES = 2000;
-
     /**
      * The modules in scope with a user restriction naming the user.
      *
@@ -96,7 +96,7 @@ class user_restriction_eraser {
      * @param int $cmid The course module.
      * @param int[] $userids The ids to remove.
      * @return array ['courseid' => int|null course to invalidate, 'skipped' => int[] ids still named because the
-     *     tree could not be rewritten (over MAX_TREE_NODES or not encodable), 'course' => int the module's course].
+     *     tree could not be rewritten (not encodable), 'course' => int the module's course].
      */
     public static function erase(int $cmid, array $userids): array {
         global $DB;
@@ -112,12 +112,8 @@ class user_restriction_eraser {
         if ($named === []) {
             return $result;
         }
-        if (self::node_count($root) > self::MAX_TREE_NODES) {
-            $result['skipped'] = $named;
-            return $result;
-        }
-
-        self::prune($root, false, $named, self::only_enabled_conditions($root));
+        $enabled = \core\plugininfo\availability::get_enabled_plugins();
+        self::prune($root, false, array_fill_keys($named, true), self::only_enabled_conditions($root, $enabled));
         $encoded = json_encode($root);
         if (!is_string($encoded)) {
             // An empty column means no restriction at all, so nothing is written.
@@ -141,11 +137,11 @@ class user_restriction_eraser {
      *
      * @param \stdClass $group The group, modified in place.
      * @param bool $not Whether the group is evaluated negated.
-     * @param int[] $userids The ids to remove.
+     * @param bool[] $gone The ids to remove, as keys.
      * @param bool $removable Whether emptied conditions may be removed at all.
      * @return bool|null The value the group now always has because of this erasure, or null.
      */
-    private static function prune(\stdClass $group, bool $not, array $userids, bool $removable): ?bool {
+    private static function prune(\stdClass $group, bool $not, array $gone, bool $removable): ?bool {
         $op = (string) ($group->op ?? '&');
         $innernot = ($op === '!&' || $op === '!|') ? !$not : $not;
         $and = ($op === '&' || $op === '!&') !== $innernot;
@@ -158,14 +154,14 @@ class user_restriction_eraser {
                 continue;
             }
             if (!isset($child->type)) {
-                $values[$index] = self::prune($child, $innernot, $userids, $removable);
+                $values[$index] = self::prune($child, $innernot, $gone, $removable);
                 continue;
             }
             if ($child->type !== 'user') {
                 continue;
             }
             $before = owned_gate_eraser::userids_of($child);
-            $after = array_values(array_diff($before, $userids));
+            $after = array_values(array_filter($before, static fn(int $id): bool => !isset($gone[$id])));
             if ($after === $before) {
                 continue;
             }
@@ -200,38 +196,20 @@ class user_restriction_eraser {
      * Whether every condition of a tree is of an enabled availability plugin, so core evaluates all of them.
      *
      * @param \stdClass $node The root or a subtree.
+     * @param string[] $enabled The enabled availability plugins.
      * @return bool
      */
-    private static function only_enabled_conditions(\stdClass $node): bool {
+    private static function only_enabled_conditions(\stdClass $node, array $enabled): bool {
         if (isset($node->type)) {
-            return in_array($node->type, \core\plugininfo\availability::get_enabled_plugins(), true);
+            return in_array($node->type, $enabled, true);
         }
         foreach ((array) ($node->c ?? []) as $child) {
-            if ($child instanceof \stdClass && !self::only_enabled_conditions($child)) {
+            if ($child instanceof \stdClass && !self::only_enabled_conditions($child, $enabled)) {
                 return false;
             }
         }
 
         return true;
-    }
-
-    /**
-     * How many nodes (groups and conditions) a tree has.
-     *
-     * @param \stdClass $node The root or a subtree.
-     * @return int
-     */
-    private static function node_count(\stdClass $node): int {
-        $count = 1;
-        if (!isset($node->type)) {
-            foreach ((array) ($node->c ?? []) as $child) {
-                if ($child instanceof \stdClass) {
-                    $count += self::node_count($child);
-                }
-            }
-        }
-
-        return $count;
     }
 
     /**

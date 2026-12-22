@@ -407,37 +407,27 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
     }
 
     /**
-     * A tree over the node cap is noted and left as it is, and the other modules are still erased.
+     * A very large tree is rewritten like any other: the request never ends with the student still in it.
      *
      * @return void
      */
-    public function test_erasure_handles_a_tree_over_the_node_cap_without_throwing(): void {
+    public function test_erasure_rewrites_a_very_large_tree(): void {
         global $DB;
 
         [$course, $cmid] = $this->course_with_rule('enableactivity', false);
         $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
         $page = $this->getDataGenerator()->create_module('page', ['course' => $course->id]);
-        $nodes = array_fill(0, 2000, $this->user_node([999999]));
+        $nodes = array_fill(0, 20000, $this->user_node([999999]));
         $nodes[] = $this->user_node([$student->id]);
         $this->set_tree($cmid, $nodes);
         $this->set_tree((int) $page->cmid, [$this->user_node([$student->id])]);
-        $before = $DB->get_field('course_modules', 'availability', ['id' => $cmid]);
 
-        $this->expectOutputRegex('/course module ' . $cmid . ' .*not rewritten/');
         $this->erase($student);
 
-        $this->assertSame($before, $DB->get_field('course_modules', 'availability', ['id' => $cmid]));
+        $this->assertNotContains((int) $student->id, $this->ids_in(json_encode($this->tree_of($cmid))));
         $this->assertSame([], $this->ids_in(json_encode($this->tree_of((int) $page->cmid))));
-        $this->assertTrue($DB->record_exists(
-            'local_coursedynamicrules_restnote',
-            ['cmid' => $cmid, 'userid' => $student->id, 'reason' => 'toolarge']
-        ));
-        $context = \context_module::instance($cmid);
-        provider::export_user_data(new approved_contextlist($student, 'local_coursedynamicrules', [$context->id]));
-        $exported = writer::with_context($context)->get_data(
-            [get_string('privacy:export:restorenote', 'local_coursedynamicrules')]
-        );
-        $this->assertSame('toolarge', $exported->notes[0]->reason ?? null);
+        $this->assertFalse($DB->record_exists('local_coursedynamicrules_restnote', ['userid' => $student->id]));
+        $this->assertNotContains((int) \context_module::instance($cmid)->id, $this->contexts_of($student));
     }
 
     /**

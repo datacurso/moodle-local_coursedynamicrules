@@ -77,9 +77,9 @@ use local_coursedynamicrules\local\user_restriction_eraser;
  * IS the attestation. So it must contain only contexts this class can actually clean - and it must
  * then clean every one of them.
  *
- * One case cannot be cleaned: a tree with more than user_restriction_eraser::MAX_TREE_NODES nodes is
- * not rewritten. It does not raise, so the other activities are still erased; a restore note with the
- * reason "toolarge" records it, and the export shows it.
+ * Trees are rewritten whatever their size. One case cannot be cleaned: a tree that cannot be encoded
+ * again is left as it is. It does not raise, so the other activities are still erased; a restore note
+ * with the reason "toolarge" records it, and the export shows it.
  *
  * ERASURE REMOVES THE ID AND KEEPS THE NODE WHEN THE NODE STILL DECIDES SOMETHING
  *
@@ -656,7 +656,7 @@ class provider implements
     /**
      * Export the notes of the restrictions a restore could not attribute, on one module.
      *
-     * Each note says why (ambiguous, deduced or too large to rewrite) and when; it names no other user (CDR-PRIV-002-R2).
+     * Each note says why (ambiguous, deduced or not rewritable) and when; it names no other user (CDR-PRIV-002-R2).
      *
      * @param \context $context The module context.
      * @param int $userid The user.
@@ -749,8 +749,8 @@ class provider implements
      *
      * Only CONTEXT_MODULE is acted on; see the class docblock. Every user restriction naming them is
      * rewritten first (user_restriction_eraser), then owned_gate_eraser clears what is left of the
-     * plugin's own: the AI activity key. A tree too large to rewrite is noted, never raised, so the
-     * other modules are still erased.
+     * plugin's own: the AI activity key. A tree that cannot be written back is noted, never raised, so
+     * the other modules are still erased.
      *
      * @param \context $context The context to erase.
      * @param int[]|null $userids The ids to remove, or null to remove every id.
@@ -821,8 +821,8 @@ class provider implements
         restore_note::forget_users_in_module($cmid, $userids);
         if ($named['skipped'] !== []) {
             // The request completes, so whoever reads the task log is told what stayed. No user id is printed.
-            mtrace('local_coursedynamicrules: the restrictions of course module ' . $cmid . ' were not rewritten (tree over '
-                . user_restriction_eraser::MAX_TREE_NODES . ' nodes or not encodable); remove the erased users by hand.');
+            mtrace('local_coursedynamicrules: the restrictions of course module ' . $cmid . ' were not rewritten (tree not '
+                . 'encodable); remove the erased users by hand.');
         }
         // Erasing everybody must not write user ids again.
         if ($userids !== null) {
