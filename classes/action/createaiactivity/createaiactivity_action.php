@@ -24,7 +24,9 @@ use local_coursedynamicrules\core\action;
 use local_coursedynamicrules\core\rule;
 use local_coursedynamicrules\form\actions\createaiactivity_form;
 use local_coursedynamicrules\helper\component_renderer;
+use local_coursedynamicrules\helper\course_students;
 use local_coursedynamicrules\local\aiactivity_key;
+use local_coursedynamicrules\local\limit_refusal;
 use local_coursedynamicrules\local\payload_anonymizer;
 use local_coursedynamicrules\local\remote_erasure;
 use local_coursegen\ai_context;
@@ -96,6 +98,13 @@ class createaiactivity_action extends action {
             return;
         }
 
+        // The activity is for students: a teacher walked by the rule gets none and spends no AI request.
+        if (!course_students::is_student((int) $courseid, (int) $userid)) {
+            mtrace("local_coursedynamicrules createaiactivity skipped: user {$userid} is not a student of "
+                . "course {$courseid}.");
+            return;
+        }
+
         // One activity per action and student (CDR-SEC-006). Every trigger can fire again - a
         // regrade, a completion ticked back on, the next period of a periodic rule - and two cron
         // processes can run the same rule at once. The lock serialises generation for this student;
@@ -124,6 +133,13 @@ class createaiactivity_action extends action {
                 return;
             }
 
+            // The limit named a moment for this student that has not come yet: the service would only refuse again.
+            if (limit_refusal::must_wait((int) $this->get_ruleid(), (int) $userid)) {
+                mtrace("local_coursedynamicrules createaiactivity waits: the AI request limit names a retry time "
+                    . "that has not come (action {$actionid}, user {$userid}); retry later.");
+                return;
+            }
+
             $course = $DB->get_record('course', ['id' => $courseid], '*', MUST_EXIST);
             $user = $DB->get_record('user', ['id' => $userid], '*', MUST_EXIST);
 
@@ -143,17 +159,17 @@ class createaiactivity_action extends action {
             }
 
             // No site_url here (CDR-PRIV-001-R2): nothing in this plugin needs the service to know
-            // it. That does NOT keep the site address in: aiprovider_datacurso's shared transport adds
-            // site_url, site_id and timezone to every POST body itself, and its values win
-            // (datacurso_api_base::send_request()). Only that plugin can remove them;
-            // tests/privacy/outgoing_request_test.php captures the final body and pins that it does.
+            // it. aiprovider_datacurso's shared transport adds site_id and the language to the body, and
+            // leaves the site URL and the time zone out for this plugin (datacurso_api_base);
+            // tests/privacy/outgoing_request_test.php captures the final body and pins it.
             $payload = [
                 'instructions' => $instructions,
                 'lang' => $this->resolve_request_language($user, $course),
                 'with_images' => $generateimages,
-                // The student's id, sent explicitly for billing: without it the transport falls
-                // back to $USER, which under cron is the administrator.
-                'userid' => (string) $userid,
+                // The student, sent explicitly for billing as the site-scoped pseudonym of the AI provider
+                // (CDR-PRIV-001-R2), never the Moodle id: without a userid the transport falls back to
+                // $USER, which under cron is the administrator.
+                'userid' => $this->pseudonym_of((int) $userid),
                 // Rules run unattended from cron: nobody can approve the plan.
                 'auto_approve' => true,
                 // Billing identity: consumption belongs to SmartRules, not coursegen.
@@ -180,6 +196,11 @@ class createaiactivity_action extends action {
             $baseurl = get_config('local_coursegen', 'datacurso_service_url') ?: null;
             $baseurleu = get_config('local_coursegen', 'datacurso_service_url_eu') ?: null;
             $client = $this->get_api_client($baseurl, $baseurleu);
+            // The request is logged in the course of the rule and for the student it is made for, not
+            // for the administrator cron runs as.
+            if (method_exists($client, 'set_audit_context')) {
+                $client->set_audit_context(\context_course::instance((int) $courseid), (int) $userid);
+            }
 
             // From the call on, the course service may keep a thread for this student - the
             // instructions, the request configuration and, later, the generated activity - whatever
@@ -234,7 +255,7 @@ class createaiactivity_action extends action {
                     'approval_status' => 'accept',
                     'instruction' => '',
                     // Explicit: under cron the provider would otherwise bill $USER, the administrator.
-                    'userid' => (string) $userid,
+                    'userid' => $this->pseudonym_of((int) $userid),
                 ]);
                 $approvals++;
                 $stage = 'stream';
@@ -334,7 +355,49 @@ class createaiactivity_action extends action {
 
             set_coursemodule_visible($newcm->coursemodule, 1);
             rebuild_course_cache($courseid, true);
+
+            // A run that worked re-arms the notice of the teachers for the next refusal.
+            limit_refusal::clear_notice((int) $this->get_ruleid());
+            limit_refusal::clear_retry((int) $this->get_ruleid(), (int) $userid);
         } catch (\Throwable $e) {
+            if (limit_refusal::is_refusal($e)) {
+                // The AI request limit refused the call: nothing was sent and nothing was created, so
+                // this is not a failure. The action runs again on a later run of the rule.
+                mtrace("local_coursedynamicrules createaiactivity not sent: the AI request limit was reached "
+                    . "(action {$actionid}, user {$userid}); it is retried on a later run.");
+                if ($requestid !== null) {
+                    self::settle_failed_request(
+                        $e,
+                        $requestid,
+                        $threadid,
+                        $actionid,
+                        (int) $courseid,
+                        (int) $userid,
+                        $clientrequestid
+                    );
+                }
+                limit_refusal::remember_retry_at((int) $this->get_ruleid(), (int) $userid, $e);
+                limit_refusal::notify_teachers_once((int) $this->get_ruleid(), (int) $courseid, $e);
+                return;
+            }
+            if (limit_refusal::is_in_progress($e)) {
+                // A request of this student is still running: nothing was sent or created, so this is a passing
+                // condition. Nobody is told and the action runs again on a later run of the rule.
+                mtrace("local_coursedynamicrules createaiactivity not sent: a request of the user is still running "
+                    . "(action {$actionid}, user {$userid}); it is retried on a later run.");
+                if ($requestid !== null) {
+                    self::settle_failed_request(
+                        $e,
+                        $requestid,
+                        $threadid,
+                        $actionid,
+                        (int) $courseid,
+                        (int) $userid,
+                        $clientrequestid
+                    );
+                }
+                return;
+            }
             // The task log keeps a durable record even with debugging off: a failed PAID
             // generation must never be invisible (final-review finding - the same silence this
             // release's changelog criticizes about the 1.8.x breakage).
@@ -593,6 +656,20 @@ class createaiactivity_action extends action {
     }
 
     /**
+     * The pseudonym the Datacurso services know a student by.
+     *
+     * The shared site-scoped pseudonym of aiprovider_datacurso, the same value it puts in every request of the
+     * suite and the one a privacy request quotes to the services, so the Moodle id of the student is not in the
+     * body this plugin builds.
+     *
+     * @param int $userid Moodle user id.
+     * @return string 32-character hexadecimal token.
+     */
+    protected function pseudonym_of(int $userid): string {
+        return \local_coursedynamicrules\local\provider_dependency::pseudonymise_userid($userid);
+    }
+
+    /**
      * Build the HTTP client for the Datacurso AI course service.
      *
      * Protected factory so tests can inject a double, mirroring the seam used by
@@ -604,6 +681,15 @@ class createaiactivity_action extends action {
      */
     protected function get_api_client(?string $baseurl, ?string $baseurleu): ai_course_api {
         return new ai_course_api(null, $baseurl, $baseurleu, 'local_coursedynamicrules');
+    }
+
+    /**
+     * Build the cURL client that reads the activity stream. Protected so tests can record the request.
+     *
+     * @return \curl
+     */
+    protected function get_stream_curl(): \curl {
+        return new \curl();
     }
 
     /**
@@ -621,10 +707,16 @@ class createaiactivity_action extends action {
         $finalevent = [];
         $buffer = '';
 
-        $curl = new \curl();
+        $curl = $this->get_stream_curl();
         $curl->setopt([
             'CURLOPT_TIMEOUT' => self::STREAM_TIMEOUT,
-            'CURLOPT_HTTPHEADER' => ['Accept: text/event-stream'],
+            // A redirect is never followed: it would replay the signature of the request to another address.
+            'CURLOPT_FOLLOWLOCATION' => false,
+            'CURLOPT_MAXREDIRS' => 0,
+            'CURLOPT_HTTPHEADER' => array_merge(
+                ['Accept: text/event-stream'],
+                \local_coursedynamicrules\local\provider_dependency::signature_header_lines('GET', $streamurl)
+            ),
             'CURLOPT_RETURNTRANSFER' => false,
             'CURLOPT_WRITEFUNCTION' => function ($handle, $chunk) use (&$buffer, &$finalevent) {
                 $buffer .= $chunk;

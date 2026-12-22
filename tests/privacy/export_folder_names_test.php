@@ -35,6 +35,7 @@ final class export_folder_names_test extends \basic_testcase {
     private const FOLDER_KEYS = [
         'privacy:export:activityaccess',
         'privacy:export:airequests',
+        'privacy:export:namedrestriction',
         'privacy:export:restorenote',
         'privacy:remotedata',
     ];

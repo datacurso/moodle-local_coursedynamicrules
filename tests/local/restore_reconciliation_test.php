@@ -42,7 +42,8 @@ final class restore_reconciliation_test extends \advanced_testcase {
     }
 
     /**
-     * A teacher's hidden user restriction on an AND root, with an inactive rule, is never claimed.
+     * A teacher's hidden user restriction on an AND root, with an inactive rule, is never claimed; an erasure
+     * still removes the student who asks from it.
      *
      * @return void
      */
@@ -60,11 +61,7 @@ final class restore_reconciliation_test extends \advanced_testcase {
         $context = \context_module::instance($cmid);
         provider::delete_data_for_user(new approved_contextlist($s1, 'local_coursedynamicrules', [$context->id]));
         $root = json_decode((string) $DB->get_field('course_modules', 'availability', ['id' => $cmid]));
-        $this->assertSame(
-            [(int) $s1->id, (int) $s2->id],
-            owned_gate_eraser::userids_of($root->c[0]),
-            'An erasure for this plugin edited the teacher\'s restriction.'
-        );
+        $this->assertSame([(int) $s2->id], owned_gate_eraser::userids_of($root->c[0]), 'Only the requester may leave.');
     }
 
     /**

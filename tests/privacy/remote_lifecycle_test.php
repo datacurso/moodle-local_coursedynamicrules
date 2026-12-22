@@ -552,6 +552,52 @@ final class remote_lifecycle_test extends \core_privacy\tests\provider_testcase 
     }
 
     /**
+     * Only the provider's refusal counted before sending is "not sent"; the service's own 429 is not.
+     *
+     * @return void
+     */
+    public function test_only_the_providers_local_limit_refusal_counts_as_not_sent(): void {
+        $class = '\\aiprovider_datacurso\\local\\request_limit_exceeded';
+        if (class_exists($class)) {
+            $this->assertTrue(remote_erasure::is_refused_before_sending(new $class(1893495600)));
+        }
+        $this->assertTrue(remote_erasure::is_refused_before_sending(
+            new \moodle_exception('providerdisabled', 'aiprovider_datacurso')
+        ));
+        // The same code raised after the service answered 429: the request left the site.
+        $this->assertFalse(remote_erasure::is_refused_before_sending(
+            new \moodle_exception('error_ratelimit_exceeded', 'aiprovider_datacurso', '', '1 Jan 2030, 10:00')
+        ));
+        $this->assertFalse(remote_erasure::is_refused_before_sending(new \RuntimeException('timeout')));
+    }
+
+    /**
+     * A 429 answered by the service keeps the request row, so its erasure can still be sent.
+     *
+     * @return void
+     */
+    public function test_a_service_429_keeps_the_row(): void {
+        global $DB;
+        $this->require_ai_stack();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $actionid = $this->ai_action((int) $course->id);
+
+        testable_createaiactivity_action::$client = $this->ai_client(function (string $method, string $path): ?array {
+            throw new \moodle_exception('error_ratelimit_exceeded', 'aiprovider_datacurso', '', '1 Jan 2030, 10:00');
+        });
+        ob_start();
+        $this->execute_action($actionid, $course, $student);
+        ob_end_clean();
+
+        $this->assertTrue(
+            $DB->record_exists(remote_erasure::TABLE, ['userid' => $student->id]),
+            'A request the service may have stored lost its erasure record.'
+        );
+    }
+
+    /**
      * A lost /activity/init answer still leaves a row, and an erasure of that course reaches it by key.
      *
      * @return void

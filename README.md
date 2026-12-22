@@ -284,6 +284,18 @@ This action will request the Datacurso AI service to generate a personalised rei
 
 ![Create AI activity](__docs/images/local_cdr_createaiactivity.png)
 
+#### Students only and the AI request limit
+
+- The action is only run for **students**: a user who holds a student role in the course and no teaching role never counts for it, so teachers receive no reinforcement activity.
+- Each AI call is counted by the Datacurso AI provider **per student**, under the Smart Rules AI counter (default 200 a day; the site administrator can change it, or turn it off, in the provider settings).
+- When the limit is reached the call is **not sent**: no activity is created, no record is kept, and the action runs again on a later run of the rule. The teachers who manage the rule's course receive **one** notification, and receive another only after the rule has worked again.
+
+#### Data sent to the AI service
+
+The request carries the instructions, the language, the site identifier and a pseudonym of the student.
+
+Whether the site address (`site_url`) and the time zone are also sent **depends on the installed Datacurso AI provider**. A current provider leaves them out for this plugin. An older one still sends both, and then the privacy registry of the site declares them. Update the provider to stop sending them.
+
 ### Enable activity
 
 #### Description

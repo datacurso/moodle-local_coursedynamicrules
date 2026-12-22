@@ -480,7 +480,7 @@ final class createaiactivity_action_test extends \advanced_testcase {
 
         $payload = $captured['body'];
         $this->assertSame('Help [STUDENT_FIRSTNAME] with fractions', $payload['instructions']);
-        $this->assertSame((string) $user->id, $payload['userid']);
+        $this->assertSame(\aiprovider_datacurso\local\outbound_privacy::pseudonymise_userid((int) $user->id), $payload['userid']);
         $this->assertTrue($payload['with_images']);
         $this->assertSame('en', $payload['lang']);
         $this->assertArrayNotHasKey('site_url', $payload);
@@ -845,7 +845,7 @@ final class createaiactivity_action_test extends \advanced_testcase {
             'thread_id' => 'thread-1',
             'approval_status' => 'accept',
             'instruction' => '',
-            'userid' => (string) $user->id,
+            'userid' => \aiprovider_datacurso\local\outbound_privacy::pseudonymise_userid((int) $user->id),
         ], $feedback[0]['body']);
     }
 
