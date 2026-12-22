@@ -159,10 +159,9 @@ class createaiactivity_action extends action {
             }
 
             // No site_url here (CDR-PRIV-001-R2): nothing in this plugin needs the service to know
-            // it. That does NOT keep the site address in: aiprovider_datacurso's shared transport adds
-            // site_url, site_id and timezone to every POST body itself, and its values win
-            // (datacurso_api_base::send_request()). Only that plugin can remove them;
-            // tests/privacy/outgoing_request_test.php captures the final body and pins that it does.
+            // it. aiprovider_datacurso's shared transport adds site_id and the language to the body, and
+            // leaves the site URL and the time zone out for this plugin (datacurso_api_base);
+            // tests/privacy/outgoing_request_test.php captures the final body and pins it.
             $payload = [
                 'instructions' => $instructions,
                 'lang' => $this->resolve_request_language($user, $course),
@@ -685,6 +684,15 @@ class createaiactivity_action extends action {
     }
 
     /**
+     * Build the cURL client that reads the activity stream. Protected so tests can record the request.
+     *
+     * @return \curl
+     */
+    protected function get_stream_curl(): \curl {
+        return new \curl();
+    }
+
+    /**
      * Consume the activity generation SSE stream until a lifecycle event.
      *
      * The v2 service only advances the generation graph while this stream is
@@ -699,10 +707,13 @@ class createaiactivity_action extends action {
         $finalevent = [];
         $buffer = '';
 
-        $curl = new \curl();
+        $curl = $this->get_stream_curl();
         $curl->setopt([
             'CURLOPT_TIMEOUT' => self::STREAM_TIMEOUT,
-            'CURLOPT_HTTPHEADER' => ['Accept: text/event-stream'],
+            'CURLOPT_HTTPHEADER' => array_merge(
+                ['Accept: text/event-stream'],
+                \local_coursedynamicrules\local\provider_dependency::signature_header_lines('GET', $streamurl)
+            ),
             'CURLOPT_RETURNTRANSFER' => false,
             'CURLOPT_WRITEFUNCTION' => function ($handle, $chunk) use (&$buffer, &$finalevent) {
                 $buffer .= $chunk;

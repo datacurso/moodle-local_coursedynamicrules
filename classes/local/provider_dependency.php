@@ -36,6 +36,9 @@ final class provider_dependency {
     /** @var string Provider class introduced in aiprovider_datacurso 1.7.0. */
     private const SETTINGS_CLASS = '\\aiprovider_datacurso\\local\\plugin_settings';
 
+    /** @var string|null Forced signer class for unit tests; null uses the provider's. */
+    private static ?string $signeroverride = null;
+
     /** @var bool|null Forced availability for unit tests; null detects the real provider. */
     private static ?bool $availableoverride = null;
 
@@ -116,6 +119,42 @@ final class provider_dependency {
     public static function pseudonymise_userid(int $userid): string {
         $privacy = '\\aiprovider_datacurso\\' . 'local\\outbound_privacy';
         return $privacy::pseudonymise_userid($userid);
+    }
+
+    /**
+     * The signature header lines of a request this plugin sends with its own HTTP client.
+     *
+     * The same signature as the one of the provider client, made for this component. A provider without the
+     * signer (request_signer::header_lines()) gives none, and the request travels unsigned as before. The class
+     * is named as a string so such a provider does not break this file.
+     *
+     * @param string $method HTTP method.
+     * @param string $url Full URL that is called.
+     * @return string[] Header lines (`Name: value`) to add to the request, possibly none.
+     */
+    public static function signature_header_lines(string $method, string $url): array {
+        $signer = self::$signeroverride ?? '\\aiprovider_datacurso\\' . 'local\\request_signer';
+        if (!class_exists($signer) || !method_exists($signer, 'header_lines')) {
+            return [];
+        }
+        $licensekey = (string) get_config('aiprovider_datacurso', 'licensekey');
+
+        // No body, no user in it and no credit limit headers.
+        return $signer::header_lines($licensekey, self::COMPONENT, $method, $url, '', '', []);
+    }
+
+    /**
+     * Force the signer class in unit tests, to simulate a provider that cannot sign.
+     *
+     * @param string|null $class Forced class name, or null to use the provider's again.
+     * @return void
+     * @throws \coding_exception Outside unit tests.
+     */
+    public static function set_signer_class_for_testing(?string $class): void {
+        if (!defined('PHPUNIT_TEST') || !PHPUNIT_TEST) {
+            throw new \coding_exception('provider_dependency::set_signer_class_for_testing() is only for unit tests');
+        }
+        self::$signeroverride = $class;
     }
 
     /**
