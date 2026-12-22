@@ -50,7 +50,12 @@ class restored_id_cleaner {
         if (!$root instanceof \stdClass) {
             return false;
         }
-        $nodes = enableactivity_action::marked_user_nodes($root);
+        // An adopted node was only deduced to be the plugin's: it is emptied when its ids come from another
+        // site. Restored on its own site without users they still name the same people, and the
+        // reconciliation and the restore notes need them.
+        $nodes = $foreign
+            ? enableactivity_action::marked_user_nodes($root)
+            : enableactivity_action::owned_user_nodes($root);
         if ($foreign && self::reaches_hand_written($courseid)) {
             $nodes = owned_gate_eraser::user_nodes($root);
         }
