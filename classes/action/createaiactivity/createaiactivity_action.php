@@ -710,6 +710,9 @@ class createaiactivity_action extends action {
         $curl = $this->get_stream_curl();
         $curl->setopt([
             'CURLOPT_TIMEOUT' => self::STREAM_TIMEOUT,
+            // A redirect is never followed: it would replay the signature of the request to another address.
+            'CURLOPT_FOLLOWLOCATION' => false,
+            'CURLOPT_MAXREDIRS' => 0,
             'CURLOPT_HTTPHEADER' => array_merge(
                 ['Accept: text/event-stream'],
                 \local_coursedynamicrules\local\provider_dependency::signature_header_lines('GET', $streamurl)

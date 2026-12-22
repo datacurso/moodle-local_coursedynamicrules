@@ -62,6 +62,21 @@ final class activity_stream_signature_test extends \advanced_testcase {
     }
 
     /**
+     * The signed headers are not replayed to another address: the read follows no redirect.
+     *
+     * @return void
+     */
+    public function test_the_stream_read_follows_no_redirect(): void {
+        $this->resetAfterTest(true);
+
+        [, , $options] = $this->read_stream();
+
+        $this->assertArrayHasKey('CURLOPT_FOLLOWLOCATION', $options);
+        $this->assertEmpty($options['CURLOPT_FOLLOWLOCATION']);
+        $this->assertSame(0, $options['CURLOPT_MAXREDIRS'] ?? null);
+    }
+
+    /**
      * With a provider that has no signer the stream is still read, unsigned.
      *
      * @return void
@@ -79,14 +94,14 @@ final class activity_stream_signature_test extends \advanced_testcase {
     /**
      * Read the stream through an action whose cURL client only records the request.
      *
-     * @return array [string[] request headers, string url]
+     * @return array [string[] request headers, string url, array cURL options]
      */
     private function read_stream(): array {
         $record = (object) ['id' => 1, 'ruleid' => 1, 'actiontype' => 'createaiactivity', 'params' => '{}'];
         $course = $this->getDataGenerator()->create_course();
         $action = new class ($record, $course->id) extends createaiactivity_action {
-            /** @var array Headers and URL of the recorded request. */
-            public array $sent = [[], ''];
+            /** @var array Headers, URL and options of the recorded request. */
+            public array $sent = [[], '', []];
 
             /**
              * A cURL client that records the request instead of sending it.
@@ -118,6 +133,7 @@ final class activity_stream_signature_test extends \advanced_testcase {
                         if (isset($options['CURLOPT_HTTPHEADER'])) {
                             $this->sent[0] = $options['CURLOPT_HTTPHEADER'];
                         }
+                        $this->sent[2] = array_merge($this->sent[2], $options);
                     }
 
                     /**
