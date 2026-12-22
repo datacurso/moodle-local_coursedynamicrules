@@ -27,7 +27,7 @@ namespace local_coursedynamicrules\local;
  * /privacy/erase: {"userid": <Moodle user id>, "service_id": <calling plugin>, "scope": "threads",
  * "thread_ids": [...], "client_request_ids": [...]} (at most 1000 of each per call; the optional
  * client_request_ids are merged with thread_ids, and are sent only when there are any). The transport
- * pseudonymises the user id and adds site_id and site_url. The service answers HTTP 200 with
+ * pseudonymises the user id and adds site_id (never the site URL). The service answers HTTP 200 with
  * {"status": "exported", "data": {"requests": [...], "token_usage": [...], "threads": [...]}},
  * returning only data of that site, student and service id created with the same licence. The
  * privacy routes do not check the site's token balance. Anything else - an error answer such as the

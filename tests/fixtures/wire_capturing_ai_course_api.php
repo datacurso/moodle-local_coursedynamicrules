@@ -30,7 +30,7 @@ if (!class_exists(ai_course_api::class)) {
  * The real Datacurso course client, cut off from the network at its lowest seam.
  *
  * Everything aiprovider_datacurso does to a request still runs: request(), then send_request(),
- * which merges the shared transport's own fields (site_id, userid, timezone, lang, site_url) into
+ * which merges the shared transport's own fields (site_id, userid, lang) into
  * every POST body and JSON-encodes it. Only two methods are replaced:
  *
  * - is_for_ue(), which the constructor calls and which would otherwise ask the shop for the
@@ -98,12 +98,14 @@ class wire_capturing_ai_course_api extends ai_course_api {
     }
 
     /**
-     * Build the client against the fake base URL.
+     * Build the client against the fake base URL, naming the calling plugin as the action does.
+     *
+     * The transport decides by that name which of its own fields a request leaves out.
      *
      * @return self
      */
     public static function create(): self {
-        return new self(null, self::BASE_URL, self::BASE_URL);
+        return new self(null, self::BASE_URL, self::BASE_URL, 'local_coursedynamicrules');
     }
 
     /**

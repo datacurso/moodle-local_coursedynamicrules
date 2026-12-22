@@ -62,6 +62,19 @@ final class outgoing_request_test extends \advanced_testcase {
     }
 
     /**
+     * Skip with a provider that still adds the site URL and timezone to this plugin's requests.
+     *
+     * @return void
+     */
+    private function require_identity_omission(): void {
+        $this->require_ai_stack();
+        $transport = new \ReflectionClass(\aiprovider_datacurso\httpclient\datacurso_api_base::class);
+        if (!$transport->hasConstant('OMITTED_IDENTITY_FIELDS')) {
+            $this->markTestSkipped('This aiprovider_datacurso release still sends site_url and timezone for every plugin.');
+        }
+    }
+
+    /**
      * Run the action as the administrator against the wire-capturing client.
      *
      * @param bool $withreview Whether the service stops once for review, so /activity/feedback is sent too.
@@ -133,14 +146,13 @@ final class outgoing_request_test extends \advanced_testcase {
      *
      * CDR-PRIV-001-R2. instructions, lang, with_images, userid, auto_approve, service_id and
      * client_request_id (the random key the request is recorded under before the call, so it can be
-     * erased even when the answer is lost) come from this plugin; site_id, timezone and site_url are
-     * added by aiprovider_datacurso's transport. A
-     * new key on the wire, from either side, turns this red.
+     * erased even when the answer is lost) come from this plugin; site_id is added by
+     * aiprovider_datacurso's transport. A new key on the wire, from either side, turns this red.
      *
      * @return void
      */
     public function test_the_wire_body_of_activity_init_is_exactly_the_documented_set(): void {
-        $this->require_ai_stack();
+        $this->require_identity_omission();
         $this->resetAfterTest(true);
 
         [$client] = $this->run_action();
@@ -148,39 +160,35 @@ final class outgoing_request_test extends \advanced_testcase {
         $keys = array_keys($client->wire_to('/activity/init')[0]['body']);
         sort($keys);
         $this->assertSame(
-            ['auto_approve', 'client_request_id', 'instructions', 'lang', 'service_id', 'site_id', 'site_url', 'timezone',
-                'userid', 'with_images'],
+            ['auto_approve', 'client_request_id', 'instructions', 'lang', 'service_id', 'site_id', 'userid', 'with_images'],
             $keys
         );
     }
 
     /**
-     * The plugin no longer sets site_url, and the site URL still leaves the site.
+     * Neither the site URL nor a time zone leaves the site in either request; the site id does.
      *
-     * CDR-PRIV-001-R2. Removing site_url from the plugin's payload is declaration hygiene only: the
-     * shared transport adds $CFG->wwwroot to every POST body regardless. This test pins both halves,
-     * so nobody reads the first one as a data-minimisation gain.
+     * CDR-PRIV-001-R2. The site id stays: the course service needs it to count the request limit per
+     * site and to scope an erasure.
      *
      * @return void
      */
-    public function test_site_url_reaches_the_wire_only_through_the_shared_transport(): void {
+    public function test_neither_the_site_url_nor_the_timezone_reaches_the_wire(): void {
         global $CFG;
-        $this->require_ai_stack();
+        $this->require_identity_omission();
         $this->resetAfterTest(true);
 
         [$client] = $this->run_action(true);
 
+        $keys = array_keys($client->wire_to('/activity/feedback')[0]['body']);
+        sort($keys);
+        $this->assertSame(['approval_status', 'instruction', 'lang', 'site_id', 'thread_id', 'userid'], $keys);
         foreach (['/activity/init', '/activity/feedback'] as $path) {
-            $this->assertArrayNotHasKey(
-                'site_url',
-                $client->handed_to($path)[0]['body'],
-                "The plugin itself must not put site_url in {$path}."
-            );
-            $this->assertSame(
-                $CFG->wwwroot,
-                $client->wire_to($path)[0]['body']['site_url'] ?? null,
-                "The shared transport adds site_url to {$path}; if this fails it stopped doing so."
-            );
+            $call = $client->wire_to($path)[0];
+            $this->assertArrayNotHasKey('site_url', $call['body'], $path);
+            $this->assertArrayNotHasKey('timezone', $call['body'], $path);
+            $this->assertNotEmpty($call['body']['site_id'] ?? '', $path);
+            $this->assertStringNotContainsString($CFG->wwwroot, stripslashes((string) $call['raw']), $path);
         }
     }
 

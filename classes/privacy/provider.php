@@ -227,10 +227,11 @@ class provider implements
         // issued), approval_status (always 'accept') and instruction (always empty). That is this
         // plugin's own classification, pinned in the same test; it is not a legal one.
         //
-        // site_id, timezone and site_url are not set by this plugin at all: aiprovider_datacurso's
-        // shared transport adds them to every POST body (datacurso_api_base::send_request()). They
-        // are declared here anyway, because they leave the site in requests this plugin makes, and
-        // their strings say who adds them. That plugin declares them as its own location as well.
+        // site_id is not set by this plugin: aiprovider_datacurso's shared transport adds it to every
+        // POST body. It is declared here because it leaves the site in requests this plugin makes, and
+        // the course service needs it for the request limit of each site and the scope of an erasure.
+        // The transport adds neither the site URL nor a time zone to this plugin's requests
+        // (CDR-PRIV-001-R2).
         //
         // Course name and course URL are deliberately NOT separate entries. They reach the service
         // only inside `instructions` - the URL masked as a placeholder - so declaring them as fields
@@ -259,8 +260,6 @@ class provider implements
                 'instructions' => 'privacy:metadata:datacurso_ai:instructions',
                 'lang' => 'privacy:metadata:datacurso_ai:lang',
                 'site_id' => 'privacy:metadata:datacurso_ai:site_id',
-                'site_url' => 'privacy:metadata:datacurso_ai:site_url',
-                'timezone' => 'privacy:metadata:datacurso_ai:timezone',
                 'userid' => 'privacy:metadata:datacurso_ai:userid',
             ],
             'privacy:metadata:datacurso_ai'

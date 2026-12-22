@@ -22,8 +22,9 @@ use aiprovider_datacurso\httpclient\ai_course_api;
  * The production remote erasure client: asks the Datacurso course service to erase (CDR-PRIV-001-R2).
  *
  * It sends POST /privacy/erase through aiprovider_datacurso's course client, the same client and base
- * URL as /activity/init, so the transport pseudonymises the user id and adds site_id and site_url as
- * it does for every request. The contract is described in remote_erasure_client.
+ * URL as /activity/init, so the transport pseudonymises the user id and adds site_id, as it does
+ * for /activity/init; the site URL is not sent (CDR-PRIV-001-R2). The contract is described in
+ * remote_erasure_client.
  *
  * The service takes at most MAX_THREADS thread ids and MAX_THREADS client request ids per call, so
  * longer lists are sent in several calls in the same scope - call n carries the n-th slice of each
