@@ -36,6 +36,7 @@ final class export_folder_names_test extends \basic_testcase {
         'privacy:export:activityaccess',
         'privacy:export:airequests',
         'privacy:export:namedrestriction',
+        'privacy:export:pending',
         'privacy:export:restorenote',
         'privacy:remotedata',
     ];
