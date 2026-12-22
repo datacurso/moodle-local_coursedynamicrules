@@ -43,6 +43,8 @@ $string['basedate_help'] = 'Choose the reference date for evaluating inactivity:
 * **From rule activation**: Counts from the moment the rule was first activated. Pausing and reactivating the rule does not restart the count.';
 $string['before'] = 'Before';
 $string['checklicensekey'] = 'Check licence key';
+$string['cleanupallmodules'] = 'Clean up user restrictions in all activities';
+$string['cleanupallmodules_desc'] = 'Off by default. When off, privacy erasures and exports and the cleanup after a restore only cover courses that have Smart Rules AI rules (and the restrictions Smart Rules AI wrote). <strong>Warning: when on, the plugin also removes users from the user-specific access restrictions that teachers wrote by hand, in courses where it has no rules</strong>: a privacy erasure removes the person\'s id from them, and a restore of activities from another site empties them. An emptied restriction can leave the activity closed to everyone until a teacher edits it.';
 $string['complete_activity'] = 'Activity completed';
 $string['complete_activity_condition_info'] = 'This condition will check which user has completed the selected activity module.';
 $string['complete_activity_description'] = 'Users who have completed the activity module \'{$a->moddescription}\'';

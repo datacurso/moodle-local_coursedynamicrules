@@ -42,6 +42,8 @@ $string['basedate_help'] = 'Wählen Sie das Referenzdatum zur Bewertung der Inak
 * **Ab Aktivierung der Regel**: Zählt ab dem Zeitpunkt, an dem die Regel zum ersten Mal aktiviert wurde. Pausieren und erneutes Aktivieren setzen die Zählung nicht zurück.';
 $string['before'] = 'Vor';
 $string['checklicensekey'] = 'Lizenzschlüssel prüfen';
+$string['cleanupallmodules'] = 'Nutzerbeschränkungen in allen Aktivitäten bereinigen';
+$string['cleanupallmodules_desc'] = 'Standardmäßig aus. Ausgeschaltet erfassen Löschung, Export und die Bereinigung nach einer Wiederherstellung nur Kurse mit Regeln von Smart Rules AI (und die vom Plugin geschriebenen Beschränkungen). <strong>Warnung: Eingeschaltet entfernt das Plugin auch Nutzer/innen aus den von Lehrenden von Hand angelegten nutzerbezogenen Zugangsbeschränkungen in Kursen ohne Regeln</strong>: Eine Datenschutzlöschung entfernt die ID der Person, und eine Wiederherstellung von Aktivitäten von einer anderen Website leert sie. Eine geleerte Beschränkung kann die Aktivität für alle sperren, bis eine Lehrperson sie bearbeitet.';
 $string['complete_activity'] = 'Aktivität abgeschlossen';
 $string['complete_activity_condition_info'] = 'Diese Bedingung prüft, welche Nutzer das ausgewählte Aktivitätsmodul abgeschlossen haben.';
 $string['complete_activity_description'] = 'Nutzer, die das Aktivitätsmodul "{$a->moddescription}" abgeschlossen haben';

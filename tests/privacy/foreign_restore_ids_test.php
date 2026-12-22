@@ -81,4 +81,155 @@ final class foreign_restore_ids_test extends \advanced_testcase {
             'A note still names a user of the source site.'
         );
     }
+
+    /**
+     * A single activity restored from another site loses the ids of the plugin's gate, setting or not.
+     *
+     * The completion condition makes core re-encode the tree and drop the marker after the restore.
+     *
+     * @return void
+     */
+    public function test_a_single_activity_from_another_site_loses_the_gate_ids(): void {
+        [$course, $cmid, $actionid] = $this->course_with_gate_rule();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $other = $this->getDataGenerator()->create_module('page', ['course' => $course->id, 'completion' => 1]);
+        $this->set_tree($cmid, [$this->gate_node([$student->id], $actionid), $this->completion_on((int) $other->cmid)]);
+
+        $restored = $this->restore_activity_elsewhere($cmid, true);
+
+        $this->assertSame([], $this->ids_of($restored), 'Ids of the source site survived a single-activity restore.');
+        $this->assertStringContainsString('"user"', $this->stored($restored), 'The closed restriction was removed.');
+    }
+
+    /**
+     * On this site the ids stand for the same people, so a single-activity restore or duplicate keeps them.
+     *
+     * @return void
+     */
+    public function test_a_single_activity_of_this_site_keeps_the_gate_ids(): void {
+        [$course, $cmid, $actionid] = $this->course_with_gate_rule();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->set_tree($cmid, [$this->gate_node([$student->id], $actionid)]);
+
+        $restored = $this->restore_activity_elsewhere($cmid, false);
+
+        $this->assertSame([(int) $student->id], $this->ids_of($restored));
+    }
+
+    /**
+     * A course merged into another one restores no rules, and still loses the gate ids of another site.
+     *
+     * @return void
+     */
+    public function test_a_course_merged_from_another_site_loses_the_gate_ids(): void {
+        [$course, $cmid, $actionid] = $this->course_with_gate_rule();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->set_tree($cmid, [$this->gate_node([$student->id], $actionid)]);
+        $destination = $this->getDataGenerator()->create_course();
+        $backupid = $this->take_backup(\backup::TYPE_1COURSE, (int) $course->id);
+        $this->become_another_site();
+
+        $this->run_restore($backupid, (int) $destination->id, \backup::TARGET_EXISTING_ADDING);
+
+        $restored = $this->only_restricted_module((int) $destination->id);
+        $this->assertSame([], $this->ids_of($restored));
+    }
+
+    /**
+     * With "all modules" off a teacher's restriction is left alone; with it on it is emptied too.
+     *
+     * @return void
+     */
+    public function test_all_modules_setting_extends_the_cleanup_to_restrictions_of_teachers(): void {
+        [$course, $cmid] = $this->course_with_gate_rule();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->set_tree($cmid, [$this->user_node([$student->id])]);
+
+        $off = $this->restore_activity_elsewhere($cmid, true);
+        $this->assertSame([(int) $student->id], $this->ids_of($off), 'Off by default: nothing of a teacher changes.');
+
+        set_config('cleanupallmodules', 1, 'local_coursedynamicrules');
+        $on = $this->restore_activity_elsewhere($cmid, true);
+        $this->assertSame([], $this->ids_of($on));
+        $this->assertStringContainsString('"user"', $this->stored($on));
+    }
+
+    /**
+     * The setting only reaches courses without rules: a course with rules keeps its teachers' restrictions.
+     *
+     * @return void
+     */
+    public function test_all_modules_setting_leaves_courses_with_rules_as_before(): void {
+        [$course, $cmid] = $this->course_with_gate_rule();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->set_tree($cmid, [$this->user_node([$student->id])]);
+        [$destination] = $this->course_with_gate_rule();
+        set_config('cleanupallmodules', 1, 'local_coursedynamicrules');
+        $backupid = $this->take_backup(\backup::TYPE_1ACTIVITY, $cmid);
+        $this->become_another_site();
+
+        $this->run_restore($backupid, (int) $destination->id, \backup::TARGET_EXISTING_ADDING);
+
+        $this->assertSame([(int) $student->id], $this->ids_of($this->only_restricted_module((int) $destination->id)));
+    }
+
+    /**
+     * An erasure reaches a course without rules only with the setting on.
+     *
+     * @return void
+     */
+    public function test_all_modules_setting_extends_the_erasure(): void {
+        $course = $this->getDataGenerator()->create_course();
+        $cmid = (int) $this->getDataGenerator()->create_module('page', ['course' => $course->id])->cmid;
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->set_tree($cmid, [$this->user_node([$student->id])]);
+        $contextid = (int) \context_module::instance($cmid)->id;
+
+        $contexts = array_map('intval', provider::get_contexts_for_userid((int) $student->id)->get_contextids());
+        $this->assertNotContains($contextid, $contexts);
+
+        set_config('cleanupallmodules', 1, 'local_coursedynamicrules');
+        $contexts = array_map('intval', provider::get_contexts_for_userid((int) $student->id)->get_contextids());
+        $this->assertContains($contextid, $contexts);
+        provider::delete_data_for_user(
+            new \core_privacy\local\request\approved_contextlist($student, 'local_coursedynamicrules', $contexts)
+        );
+
+        $this->assertSame([], $this->ids_of($cmid));
+    }
+
+    /**
+     * Back an activity up and restore it into an empty course.
+     *
+     * @param int $cmid The module.
+     * @param bool $anothersite Whether the restore happens on another site.
+     * @return int The restored module.
+     */
+    private function restore_activity_elsewhere(int $cmid, bool $anothersite): int {
+        $destination = $this->getDataGenerator()->create_course(['enablecompletion' => 1]);
+        $identifier = get_config('core', 'siteidentifier');
+        $backupid = $this->take_backup(\backup::TYPE_1ACTIVITY, $cmid);
+        if ($anothersite) {
+            $this->become_another_site();
+        }
+        $this->run_restore($backupid, (int) $destination->id, \backup::TARGET_EXISTING_ADDING);
+        set_config('siteidentifier', $identifier);
+
+        return $this->only_restricted_module((int) $destination->id);
+    }
+
+    /**
+     * The one module of a course that carries access restrictions.
+     *
+     * @param int $courseid The course.
+     * @return int
+     */
+    private function only_restricted_module(int $courseid): int {
+        global $DB;
+
+        $rows = $DB->get_records_select('course_modules', 'course = ? AND availability IS NOT NULL', [$courseid], '', 'id');
+        $this->assertCount(1, $rows);
+
+        return (int) reset($rows)->id;
+    }
 }

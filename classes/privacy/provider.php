@@ -113,7 +113,8 @@ use local_coursedynamicrules\local\user_restriction_eraser;
  * core_availability\tree_node, which changes nothing), so a restriction a teacher wrote can name
  * another person after a restore into another site; it is course content until the person it names
  * asks. And an activity in a course with no rule of this plugin, no note and no gate is not searched:
- * nothing there is this plugin's.
+ * nothing there is this plugin's - unless the administrator turns on "all modules" (off by default),
+ * which makes a request search and clean every module of the site.
  *
  * An account deletion without a request (the user_deleted observer) clears the plugin's own gates only;
  * a data request for the deleted user still reaches the rest.
@@ -543,6 +544,7 @@ class provider implements
      * @return void
      */
     public static function delete_data_for_user(approved_contextlist $contextlist): void {
+        self::$pending = false;
         $userid = (int) $contextlist->get_user()->id;
 
         // One invalidation per COURSE that changed, however many of its activities did. Each one
@@ -596,6 +598,7 @@ class provider implements
      * @return void
      */
     public static function delete_data_for_users(approved_userlist $userlist): void {
+        self::$pending = false;
         $context = $userlist->get_context();
         if ((int) $context->contextlevel === CONTEXT_COURSE) {
             foreach ($userlist->get_userids() as $userid) {
@@ -633,6 +636,7 @@ class provider implements
      * @return void
      */
     public static function delete_data_for_all_users_in_context(\context $context): void {
+        self::$pending = false;
         if ((int) $context->contextlevel === CONTEXT_COURSE) {
             foreach (remote_erasure::users_in_course((int) $context->instanceid) as $userid) {
                 self::erase_remote_requests($userid, [(int) $context->instanceid]);

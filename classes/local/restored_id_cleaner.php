@@ -23,6 +23,8 @@ use local_coursedynamicrules\action\enableactivity\enableactivity_action;
  * Empties the user ids of a restored module whose ids do not stand for this site's students.
  *
  * The condition stays, closed, so the activity does not open to the course (CDR-PRIV-002-R2).
+ * Without "all modules" only the restrictions carrying the plugin's marker are touched; with it, also
+ * the hand-written ones of a course that has no rule of this plugin.
  *
  * @package    local_coursedynamicrules
  * @copyright  2026 Industria Elearning <info@industriaelearning.com>
@@ -30,16 +32,17 @@ use local_coursedynamicrules\action\enableactivity\enableactivity_action;
  */
 class restored_id_cleaner {
     /**
-     * Empty the ids of every restriction of a restored module carrying the plugin's marker.
+     * Empty the ids of the restrictions of a restored module that carry the plugin's marker.
      *
      * A marker the restore only adopted counts too. The note that such a node was deduced goes
      * with the ids it listed.
      *
      * @param int $cmid The restored module.
      * @param int $courseid The course it was restored into.
+     * @param bool $foreign Whether the backup comes from another site.
      * @return bool Whether anything was emptied. The caller owes the course cache rebuild.
      */
-    public static function empty_gates(int $cmid, int $courseid): bool {
+    public static function empty_restrictions(int $cmid, int $courseid, bool $foreign): bool {
         global $DB;
 
         $availability = $DB->get_field('course_modules', 'availability', ['id' => $cmid, 'course' => $courseid]);
@@ -47,16 +50,22 @@ class restored_id_cleaner {
         if (!$root instanceof \stdClass) {
             return false;
         }
+        $nodes = enableactivity_action::marked_user_nodes($root);
+        if ($foreign && self::reaches_hand_written($courseid)) {
+            $nodes = owned_gate_eraser::user_nodes($root);
+        }
         $actionids = [];
-        foreach (enableactivity_action::marked_user_nodes($root) as $node) {
+        $emptied = false;
+        foreach ($nodes as $node) {
             if (owned_gate_eraser::userids_of($node) === []) {
                 continue;
             }
             $node->userids = [];
             unset($node->userid);
+            $emptied = true;
             $actionids[] = enableactivity_action::action_id_of($node);
         }
-        if ($actionids === []) {
+        if (!$emptied) {
             return false;
         }
         $encoded = json_encode($root);
@@ -64,9 +73,22 @@ class restored_id_cleaner {
             return false;
         }
         $DB->set_field('course_modules', 'availability', $encoded, ['id' => $cmid]);
-        restore_note::forget_inferred($cmid, array_values(array_unique($actionids)));
+        restore_note::forget_inferred($cmid, array_values(array_unique(array_filter($actionids))));
 
         return true;
+    }
+
+    /**
+     * Whether "all modules" reaches the hand-written restrictions of a course.
+     *
+     * @param int $courseid The course.
+     * @return bool
+     */
+    private static function reaches_hand_written(int $courseid): bool {
+        global $DB;
+
+        return user_restriction_eraser::covers_all_modules()
+            && !$DB->record_exists('local_coursedynamicrules_rule', ['courseid' => $courseid]);
     }
 
     /**

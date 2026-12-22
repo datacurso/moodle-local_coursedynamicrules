@@ -30,6 +30,9 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
     /** @var array<int, string> Source role id => source role shortname, from the backup file. */
     protected $notificationroleshortnames = [];
 
+    /** @var bool Whether the module step emptied the ids of its module. */
+    protected $emptiedmodule = false;
+
     /** @var \stdClass[] The gates the backup recorded (cmid, actionid, fingerprint, fingerprint2), in file order. */
     protected $gates = [];
 
@@ -88,6 +91,81 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
         ];
     }
 
+
+    /**
+     * Connect to the restore of one module, so a restore without the course pass is cleaned too.
+     *
+     * The plugin writes no module data in a backup; the path only makes core call the methods below.
+     *
+     * @return restore_path_element[]
+     */
+    protected function define_module_plugin_structure() {
+        return [
+            new restore_path_element(
+                'local_coursedynamicrules_module',
+                $this->get_pathfor('/coursedynamicrules_module')
+            ),
+        ];
+    }
+
+    /**
+     * Never called: see define_module_plugin_structure().
+     *
+     * @param array $data
+     * @return void
+     */
+    public function process_local_coursedynamicrules_module($data) {
+    }
+
+    /**
+     * Empty the ids of a module restored from another site without the course pass of this plugin.
+     *
+     * That is a single activity, or a merge into an existing course. It runs as soon as the module is
+     * created, before core re-encodes its restrictions and can drop the marker. Where the course pass
+     * runs, it must find the ids still there to match the gates the backup recorded. Ids of this site
+     * are left: they stand for the same people, and no restored rule would write them again.
+     *
+     * @return void
+     */
+    public function after_execute_module() {
+        if ($this->task->is_samesite() || $this->has_course_pass()) {
+            return;
+        }
+        $this->emptiedmodule = \local_coursedynamicrules\local\restored_id_cleaner::empty_restrictions(
+            (int) $this->task->get_moduleid(),
+            (int) $this->task->get_courseid(),
+            true
+        );
+    }
+
+    /**
+     * Once the module is complete, drop the AI key derived from a source student and refresh the course.
+     *
+     * @return void
+     */
+    public function after_restore_module() {
+        if (!$this->emptiedmodule) {
+            return;
+        }
+        \local_coursedynamicrules\local\restored_id_cleaner::clear_ai_key((int) $this->task->get_moduleid());
+        rebuild_course_cache((int) $this->task->get_courseid(), true);
+    }
+
+    /**
+     * Whether this restore also restores the course settings, which runs after_restore_course().
+     *
+     * @return bool
+     */
+    protected function has_course_pass(): bool {
+        if ($this->task->get_info()->type !== backup::TYPE_1COURSE) {
+            return false;
+        }
+        if ($this->task->get_target() == backup::TARGET_NEW_COURSE) {
+            return true;
+        }
+
+        return $this->task->setting_exists('overwrite_conf') && (bool) $this->task->get_setting_value('overwrite_conf');
+    }
 
     /**
      * Record a notification role reference exported by the backup.
@@ -655,7 +733,8 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
         $courseid = (int) $this->task->get_courseid();
         $changed = false;
         foreach ($this->get_restored_course_module_ids() as $cmid) {
-            if (\local_coursedynamicrules\local\restored_id_cleaner::empty_gates($cmid, $courseid)) {
+            $foreign = !$this->task->is_samesite();
+            if (\local_coursedynamicrules\local\restored_id_cleaner::empty_restrictions($cmid, $courseid, $foreign)) {
                 \local_coursedynamicrules\local\restored_id_cleaner::clear_ai_key($cmid);
                 $changed = true;
             }

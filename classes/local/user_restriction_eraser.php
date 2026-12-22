@@ -23,7 +23,8 @@ use local_coursedynamicrules\action\enableactivity\enableactivity_action;
  *
  * A privacy erasure is asked for by the person the id names, so it does not depend on who wrote the
  * restriction (CDR-PRIV-002-R2). The modules in scope are those of the courses that have rules of this
- * plugin, those with a restore note, and those holding a gate of the plugin.
+ * plugin, those with a restore note, and those holding a gate of the plugin - or every module of the
+ * site when the administrator turned on "all modules" (covers_all_modules()).
  *
  * Only the id is removed. A condition left without ids is removed from the tree when that changes
  * nobody's access; otherwise it stays, empty, because removing it would open the activity to people it
@@ -39,6 +40,15 @@ use local_coursedynamicrules\action\enableactivity\enableactivity_action;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class user_restriction_eraser {
+    /**
+     * Whether the administrator extended the cleanup to every module, rules or not. Off by default.
+     *
+     * @return bool
+     */
+    public static function covers_all_modules(): bool {
+        return (bool) get_config('local_coursedynamicrules', 'cleanupallmodules');
+    }
+
     /**
      * The modules in scope with a user restriction naming the user.
      *
@@ -266,7 +276,7 @@ class user_restriction_eraser {
     private static function in_scope(\stdClass $cm, array $scope): bool {
         [$courseids, $noted] = $scope;
 
-        return isset($courseids[$cm->course]) || isset($noted[$cm->id])
+        return self::covers_all_modules() || isset($courseids[$cm->course]) || isset($noted[$cm->id])
             || strpos((string) $cm->availability, enableactivity_action::marker_prefix()) !== false;
     }
 

@@ -42,6 +42,8 @@ $string['basedate_help'] = 'Choisissez la date de référence pour évaluer l’
 * **Depuis l’activation de la règle** : Compte depuis la première activation de la règle. Mettre la règle en pause puis la réactiver ne réinitialise pas le décompte.';
 $string['before'] = 'Avant';
 $string['checklicensekey'] = 'Vérifier la clé de licence';
+$string['cleanupallmodules'] = 'Nettoyer les restrictions d’utilisateur dans toutes les activités';
+$string['cleanupallmodules_desc'] = 'Désactivé par défaut. Désactivé, l’effacement, l’export et le nettoyage après une restauration ne couvrent que les cours ayant des règles Smart Rules AI (et les restrictions écrites par le plugin). <strong>Attention : activé, le plugin retire aussi des utilisateurs des restrictions d’accès par utilisateur écrites à la main par les enseignants, dans des cours sans règles</strong> : un effacement retire l’identifiant de la personne et une restauration d’activités depuis un autre site les vide. Une restriction vidée peut laisser l’activité fermée à tous jusqu’à ce qu’un enseignant la modifie.';
 $string['complete_activity'] = 'Activité terminée';
 $string['complete_activity_condition_info'] = 'Cette condition vérifie quels utilisateurs ont terminé le module d’activité sélectionné.';
 $string['complete_activity_description'] = 'Utilisateurs ayant terminé le module d’activité « {$a->moddescription} »';

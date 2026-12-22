@@ -43,6 +43,8 @@ $string['basedate_help'] = 'Elija la fecha de referencia para evaluar la inactiv
 * **Desde la activación de la regla**: Cuenta desde el momento en que la regla se activó por primera vez. Pausar y reactivar la regla no reinicia la cuenta.';
 $string['before'] = 'Antes';
 $string['checklicensekey'] = 'Comprobar clave de licencia';
+$string['cleanupallmodules'] = 'Limpiar restricciones de usuario en todas las actividades';
+$string['cleanupallmodules_desc'] = 'Desactivado por defecto. Desactivado, el borrado y la exportación de privacidad y la limpieza tras una restauración solo cubren los cursos que tienen reglas de Reglas Inteligentes IA (y las restricciones que el plugin escribió). <strong>Advertencia: activado, el plugin también quita usuarios de las restricciones de acceso por usuario que los docentes escribieron a mano, en cursos donde no tiene reglas</strong>: un borrado de privacidad quita el id de la persona y una restauración de actividades desde otro sitio las vacía. Una restricción vaciada puede dejar la actividad cerrada para todos hasta que un docente la edite.';
 $string['complete_activity'] = 'Actividad completada';
 $string['complete_activity_condition_info'] = 'Esta condición comprobará qué usuario ha completado el módulo de actividad seleccionado.';
 $string['complete_activity_description'] = 'Usuarios que han completado el módulo de actividad "{$a->moddescription}"';

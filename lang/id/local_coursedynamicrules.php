@@ -42,6 +42,8 @@ $string['basedate_help'] = 'Pilih tanggal acuan untuk mengevaluasi ketidakaktifa
 * **Sejak aturan diaktifkan**: Dihitung sejak aturan pertama kali diaktifkan. Menjeda dan mengaktifkan kembali aturan tidak mengatur ulang hitungan.';
 $string['before'] = 'Sebelum';
 $string['checklicensekey'] = 'Periksa kunci lisensi';
+$string['cleanupallmodules'] = 'Bersihkan pembatasan pengguna di semua aktivitas';
+$string['cleanupallmodules_desc'] = 'Nonaktif secara bawaan. Saat nonaktif, penghapusan, ekspor, dan pembersihan setelah pemulihan hanya mencakup kursus yang memiliki aturan Smart Rules AI (dan pembatasan yang ditulis plugin). <strong>Peringatan: saat aktif, plugin juga menghapus pengguna dari pembatasan akses per pengguna yang ditulis manual oleh pengajar, di kursus tanpa aturan</strong>: penghapusan privasi menghapus id orang tersebut, dan pemulihan aktivitas dari situs lain mengosongkannya. Pembatasan yang kosong dapat membuat aktivitas tertutup bagi semua orang sampai pengajar mengubahnya.';
 $string['complete_activity'] = 'Aktivitas selesai';
 $string['complete_activity_condition_info'] = 'Ketentuan ini akan memeriksa pengguna mana yang telah menyelesaikan modul aktivitas yang dipilih.';
 $string['complete_activity_description'] = 'Pengguna yang telah menyelesaikan modul aktivitas "{$a->moddescription}"';

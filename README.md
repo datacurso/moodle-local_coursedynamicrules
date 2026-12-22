@@ -325,6 +325,12 @@ The plugin changes the access restrictions of an activity one writer at a time (
 - A grant of a rule, or the restriction added when a rule is activated, is recorded and written by the same background task.
 - Saving or deleting an action or a rule changes nothing and asks you to try again.
 
+#### Restored activities and the "all modules" setting
+
+User ids are not translated by Moodle on a restore, so ids from another site name nobody or somebody else. The plugin empties them from the restrictions it wrote (the restriction stays, closed) on course restores and on restores of single activities or merges into an existing course.
+
+**Site administration > Plugins > Local plugins > Smart Rules AI > Clean up user restrictions in all activities** (`cleanupallmodules`, off by default) extends the privacy erasure and export to every activity of the site, and the restore cleanup to courses without rules. **Warning:** when on, the plugin also removes users from user restrictions that teachers wrote by hand in courses where it has no rules, and an emptied restriction can leave the activity closed until a teacher edits it.
+
 ### Send notification
 
 #### Description

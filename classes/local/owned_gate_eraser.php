@@ -459,7 +459,7 @@ class owned_gate_eraser {
      * @param object $root A decoded availability tree (the root, or any subtree).
      * @return \stdClass[]
      */
-    private static function user_nodes(object $root): array {
+    public static function user_nodes(object $root): array {
         // Same walk as enableactivity_action::owned_user_nodes(): a node with a type is a leaf.
         if (isset($root->type)) {
             return $root->type === 'user' ? [$root] : [];
