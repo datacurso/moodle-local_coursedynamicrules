@@ -316,6 +316,8 @@ final class generated_text_erasure_test extends \advanced_testcase {
      */
     public function test_a_text_that_cannot_be_written_does_not_stop_the_erasure(): void {
         global $DB;
+        // PostgreSQL gives up the whole transaction of the test at the first refused write.
+        $this->preventResetByRollback();
         [$course, $student, $actionid] = $this->scenario();
         $cmid = generated_ai_activity::create(
             $this->getDataGenerator(),
