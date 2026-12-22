@@ -275,6 +275,33 @@ class enableactivity_action extends action {
     }
 
     /**
+     * Every user-restriction node carrying this plugin's marker, adopted ones included.
+     *
+     * For the restore only: ids that do not stand for this site's students are wrong whoever the
+     * node is attributed to. The privacy provider uses owned_user_nodes().
+     *
+     * @param object $root A decoded availability tree (the root, or any subtree).
+     * @return object[] The marked nodes, by reference into $root, in tree order.
+     */
+    public static function marked_user_nodes(object $root): array {
+        if (isset($root->type)) {
+            if ($root->type === 'user' && self::action_id_of($root) !== null) {
+                return [$root];
+            }
+            return [];
+        }
+
+        $found = [];
+        foreach ((array) ($root->c ?? []) as $child) {
+            if (is_object($child)) {
+                $found = array_merge($found, self::marked_user_nodes($child));
+            }
+        }
+
+        return $found;
+    }
+
+    /**
      * Stamp a user-restriction node as belonging to one of this plugin's actions.
      *
      * Both halves of the marker - the property name and the value format - live here, so a caller

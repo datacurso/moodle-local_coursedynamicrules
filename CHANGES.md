@@ -1,5 +1,8 @@
 ## Unreleased
 
+## Fixed
+- **CDR-PRIV-002-R2: a restore from another site also empties the adopted restrictions**: a restriction whose marker the restore only deduced (backups made before 1.8.13) kept the user ids of the source site. Every restored restriction carrying the plugin's marker is now emptied, and the "deduced" note that listed those ids is removed. Test: `tests/privacy/foreign_restore_ids_test.php` (`test_an_adopted_gate_loses_the_ids_of_another_site`)
+
 ## 1.8.16
 
 Request limit v2, privacy fixes and clearer messages when the AI usage limit is reached. The AI provider now words the refusals in plain language and tells the moment to try again as "today at 9:03 PM", "tomorrow at 8:00 AM" or "on Monday 21 December at 8:00 AM", in the time zone and language of the user, without the year.
