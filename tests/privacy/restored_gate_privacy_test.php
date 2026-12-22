@@ -370,7 +370,7 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
         $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
         $date = (object) ['type' => 'date', 'd' => '>=', 't' => 1893456000];
 
-        // "Must not be this student": without them, the group excludes nobody.
+        // The condition reads "must not be this student": without them, the group excludes nobody.
         $negated = tree::get_nested_json([$this->user_node([$student->id])], tree::OP_NOT_OR);
         $this->set_tree($cmid, [$negated, $date]);
         $this->erase($student);
