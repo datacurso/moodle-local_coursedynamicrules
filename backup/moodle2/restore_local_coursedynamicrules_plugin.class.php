@@ -645,10 +645,10 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
      * @return void
      */
     protected function drop_foreign_gate_ids(): void {
-        global $CFG, $DB;
+        global $DB;
 
-        $source = (string) ($this->task->get_info()->original_wwwroot ?? '');
-        if ($source === $CFG->wwwroot && $this->get_setting_value('users')) {
+        // Core decides what "same site" means: the hash of the site identifier, not the address alone.
+        if ($this->task->is_samesite() && $this->get_setting_value('users')) {
             return;
         }
         $courseid = (int) $this->task->get_courseid();

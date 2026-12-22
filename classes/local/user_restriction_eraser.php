@@ -28,6 +28,8 @@ use local_coursedynamicrules\action\enableactivity\enableactivity_action;
  * Only the id is removed. A condition left without ids is removed from the tree when that changes
  * nobody's access; otherwise it stays, empty, because removing it would open the activity to people it
  * was closed to. A condition carrying this plugin's marker always stays: its rule writes into it again.
+ * Nothing is removed from a tree with a condition of a type that is not enabled here: core discards it
+ * when it loads the tree, so what removing a sibling would do to the access cannot be told.
  *
  * @package    local_coursedynamicrules
  * @copyright  2026 Industria Elearning <info@industriaelearning.com>
@@ -115,7 +117,7 @@ class user_restriction_eraser {
             return $result;
         }
 
-        self::prune($root, false, $named);
+        self::prune($root, false, $named, self::only_enabled_conditions($root));
         $encoded = json_encode($root);
         if (!is_string($encoded)) {
             // An empty column means no restriction at all, so nothing is written.
@@ -140,9 +142,10 @@ class user_restriction_eraser {
      * @param \stdClass $group The group, modified in place.
      * @param bool $not Whether the group is evaluated negated.
      * @param int[] $userids The ids to remove.
+     * @param bool $removable Whether emptied conditions may be removed at all.
      * @return bool|null The value the group now always has because of this erasure, or null.
      */
-    private static function prune(\stdClass $group, bool $not, array $userids): ?bool {
+    private static function prune(\stdClass $group, bool $not, array $userids, bool $removable): ?bool {
         $op = (string) ($group->op ?? '&');
         $innernot = ($op === '!&' || $op === '!|') ? !$not : $not;
         $and = ($op === '&' || $op === '!&') !== $innernot;
@@ -155,7 +158,7 @@ class user_restriction_eraser {
                 continue;
             }
             if (!isset($child->type)) {
-                $values[$index] = self::prune($child, $innernot, $userids);
+                $values[$index] = self::prune($child, $innernot, $userids, $removable);
                 continue;
             }
             if ($child->type !== 'user') {
@@ -176,7 +179,7 @@ class user_restriction_eraser {
         $showc = is_array($group->showc ?? null) ? array_values($group->showc) : null;
         $remaining = count($children);
         foreach ($values as $index => $value) {
-            if ($value === $and && $remaining > 1) {
+            if ($removable && $value === $and && $remaining > 1) {
                 unset($children[$index], $values[$index], $showc[$index]);
                 $remaining--;
             }
@@ -191,6 +194,25 @@ class user_restriction_eraser {
         }
 
         return $and ? !in_array(false, $values, true) : in_array(true, $values, true);
+    }
+
+    /**
+     * Whether every condition of a tree is of an enabled availability plugin, so core evaluates all of them.
+     *
+     * @param \stdClass $node The root or a subtree.
+     * @return bool
+     */
+    private static function only_enabled_conditions(\stdClass $node): bool {
+        if (isset($node->type)) {
+            return in_array($node->type, \core\plugininfo\availability::get_enabled_plugins(), true);
+        }
+        foreach ((array) ($node->c ?? []) as $child) {
+            if ($child instanceof \stdClass && !self::only_enabled_conditions($child)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

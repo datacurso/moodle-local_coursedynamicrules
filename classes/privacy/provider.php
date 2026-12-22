@@ -722,15 +722,24 @@ class provider implements
             return null;
         }
         $cmid = (int) $context->instanceid;
-        $named = user_restriction_eraser::erase($cmid, $userids ?? user_restriction_eraser::users_in_module($cmid));
-        $ids = $userids;
-        if ($ids === null && owned_gate_eraser::users_in_module($cmid) === []) {
-            // Every condition was emptied above: the AI key still needs the ids it may verify against.
-            $ids = null;
-        }
+        // Listed BEFORE anything is edited: the AI activity key is derived from a student id, and once the
+        // restrictions are emptied nothing is left to verify it against.
+        $ids = $userids ?? array_values(array_unique(array_merge(
+            user_restriction_eraser::users_in_module($cmid),
+            owned_gate_eraser::users_in_module($cmid)
+        )));
+        $named = user_restriction_eraser::erase($cmid, $ids);
         $owned = owned_gate_eraser::erase($cmid, $ids);
         restore_note::forget_users_in_module($cmid, $userids);
-        restore_note::record($named['course'], $cmid, null, $named['skipped'], restore_note::REASON_TOOLARGE);
+        if ($named['skipped'] !== []) {
+            // The request completes, so whoever reads the task log is told what stayed. No user id is printed.
+            mtrace('local_coursedynamicrules: the restrictions of course module ' . $cmid . ' were not rewritten (tree over '
+                . user_restriction_eraser::MAX_TREE_NODES . ' nodes or not encodable); remove the erased users by hand.');
+        }
+        // Erasing everybody must not write user ids again.
+        if ($userids !== null) {
+            restore_note::record($named['course'], $cmid, null, $named['skipped'], restore_note::REASON_TOOLARGE);
+        }
 
         return $named['courseid'] ?? $owned['courseid'];
     }

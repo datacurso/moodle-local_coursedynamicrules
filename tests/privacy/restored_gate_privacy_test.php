@@ -258,9 +258,9 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
     }
 
     /**
-     * An AI activity restored on another site is attributed again, through the backup's fingerprint.
+     * An AI activity restored on this site is attributed again, through the backup's fingerprint.
      *
-     * The key in the ID number is an HMAC keyed with the site identifier, so on another site it
+     * The key in the ID number is an HMAC keyed with the site identifier, so on this site it
      * verifies nothing. The fingerprint in the backup does not depend on the site: the restore marks
      * the node again and writes the key of the restored action on this site.
      *
@@ -268,7 +268,7 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
      *
      * @return void
      */
-    public function test_ai_activity_restored_on_another_site_is_reattributed(): void {
+    public function test_ai_activity_restored_on_this_site_is_reattributed(): void {
         global $DB;
 
         [$course, , $actionid] = $this->course_with_rule('createaiactivity', false);
@@ -282,7 +282,6 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
         $this->set_tree((int) $generated->cmid, [$node, $this->completion_on((int) $other->cmid)]);
 
         $backupid = $this->backup_course($course);
-        set_config('siteidentifier', 'anothersite' . random_string(24));
         $newcourseid = $this->restore_course($backupid);
 
         $rule = $DB->get_record('local_coursedynamicrules_rule', ['courseid' => $newcourseid], '*', MUST_EXIST);
@@ -424,6 +423,7 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
         $this->set_tree((int) $page->cmid, [$this->user_node([$student->id])]);
         $before = $DB->get_field('course_modules', 'availability', ['id' => $cmid]);
 
+        $this->expectOutputRegex('/course module ' . $cmid . ' .*not rewritten/');
         $this->erase($student);
 
         $this->assertSame($before, $DB->get_field('course_modules', 'availability', ['id' => $cmid]));
@@ -597,8 +597,6 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
      * @return array [restored course id, restored gated cmid]
      */
     private function restored_from_another_site(): array {
-        global $CFG;
-
         [$course, $cmid, $actionid] = $this->course_with_rule('enableactivity', true);
         $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
         $other = $this->getDataGenerator()->create_module('page', ['course' => $course->id]);
@@ -606,19 +604,88 @@ final class restored_gate_privacy_test extends \core_privacy\tests\provider_test
         $this->set_tree($cmid, [$gate, $this->completion_on((int) $other->cmid)]);
 
         $backupid = $this->backup_course($course);
-        $path = $CFG->tempdir . '/backup/' . $backupid . '/moodle_backup.xml';
-        $xml = preg_replace(
-            '#<original_wwwroot>[^<]*</original_wwwroot>#',
-            '<original_wwwroot>https://another.example.com</original_wwwroot>',
-            (string) file_get_contents($path),
-            -1,
-            $count
-        );
-        $this->assertSame(1, $count);
-        file_put_contents($path, $xml);
+        set_config('siteidentifier', 'anothersite' . random_string(24));
         $newcourseid = $this->restore_course($backupid);
 
         return [$newcourseid, $this->restored_module_of_action($newcourseid)];
+    }
+
+    /**
+     * A site with the same address but another identity is another site, as core decides it.
+     *
+     * @return void
+     */
+    public function test_restore_with_the_same_address_but_another_site_identifier_drops_the_ids(): void {
+        global $CFG;
+        $wwwroot = $CFG->wwwroot;
+
+        [, $newcmid] = $this->restored_from_another_site();
+
+        $this->assertSame($wwwroot, $CFG->wwwroot);
+        $this->assertSame([], $this->ids_in(json_encode($this->tree_of($newcmid))));
+    }
+
+    /**
+     * Deleting everybody's data of a generated activity also clears the key derived from the student's id.
+     *
+     * @return void
+     */
+    public function test_erasing_a_whole_context_clears_the_ai_activity_key(): void {
+        global $DB;
+
+        [$course, , $actionid] = $this->course_with_rule('createaiactivity', false);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $generated = $this->getDataGenerator()->create_module('page', [
+            'course' => $course->id,
+            'idnumber' => aiactivity_key::for_action_user($actionid, (int) $student->id),
+        ]);
+        $this->set_tree((int) $generated->cmid, [$this->user_node([$student->id])]);
+
+        provider::delete_data_for_all_users_in_context(\context_module::instance($generated->cmid));
+
+        $this->assertSame('', (string) $DB->get_field('course_modules', 'idnumber', ['id' => $generated->cmid]));
+        $this->assertSame([], $this->ids_in(json_encode($this->tree_of((int) $generated->cmid))));
+    }
+
+    /**
+     * A condition core cannot load is discarded by it, so the emptied restriction beside it must stay.
+     *
+     * Removing it from an OR group would leave a group with nothing to evaluate, which lets everybody in.
+     *
+     * @return void
+     */
+    public function test_erasure_keeps_the_empty_node_beside_an_unavailable_condition(): void {
+        [$course, $cmid] = $this->course_with_rule('enableactivity', false);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $other = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->set_availability($cmid, (object) [
+            'op' => '|',
+            'show' => true,
+            'c' => [$this->user_node([$student->id]), (object) ['type' => 'nosuchplugin']],
+        ]);
+        $this->assertFalse($this->is_open($course, $cmid, (int) $other->id));
+
+        $this->erase($student);
+
+        $this->assertSame([], $this->ids_in(json_encode($this->tree_of($cmid))));
+        $this->assertCount(2, $this->tree_of($cmid)->c);
+        $this->assertFalse($this->is_open($course, $cmid, (int) $other->id));
+    }
+
+    /**
+     * Whether core lets a user into a module.
+     *
+     * @param \stdClass $course The course.
+     * @param int $cmid The module.
+     * @param int $userid The user.
+     * @return bool
+     */
+    private function is_open(\stdClass $course, int $cmid, int $userid): bool {
+        get_fast_modinfo(0, 0, true);
+        $cm = get_fast_modinfo($course->id, $userid)->get_cm($cmid);
+        $info = '';
+
+        return (new \core_availability\info_module($cm))->is_available($info, false, $userid);
     }
 
     /**
