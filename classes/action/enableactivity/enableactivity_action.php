@@ -467,9 +467,10 @@ class enableactivity_action extends action {
      *
      * @param int $cmid The course module.
      * @param int|string $userid The user.
-     * @return bool False when the grant is still owed (recorded in pending_writes).
+     * @return bool|null False when the grant is still owed (recorded in pending_writes), null when this
+     *         activity cannot receive it.
      */
-    private function grant_on(int $cmid, $userid): bool {
+    private function grant_on(int $cmid, $userid): ?bool {
         global $DB;
 
         // Scoped to the rule's own course, as can_act() and build_description() already are. A
@@ -483,7 +484,7 @@ class enableactivity_action extends action {
                     . $this->courseid . ' (gone, or never belonged to it); skipped',
                 DEBUG_DEVELOPER
             );
-            return true;
+            return null;
         }
 
         // The runtime half of what can_act() and build_description() already decide: the recycle
@@ -494,7 +495,7 @@ class enableactivity_action extends action {
         // module on its way out is still right, while granting on one is not.
         if ($cmrecord->deletioninprogress) {
             debugging('enableactivity: course module ' . $cmid . ' is being deleted; skipped', DEBUG_DEVELOPER);
-            return true;
+            return null;
         }
 
         $availability = $cmrecord->availability ? json_decode($cmrecord->availability) : null;
@@ -516,7 +517,7 @@ class enableactivity_action extends action {
         $usercondition = $this->find_user_condition($availability);
         if ($usercondition === null) {
             debugging('enableactivity: expected user restriction not found on cm ' . $cmid . '; skipped', DEBUG_DEVELOPER);
-            return true;
+            return null;
         }
 
         // This reader has to agree with the two others that read this column - revoke_user()
@@ -566,11 +567,11 @@ class enableactivity_action extends action {
      *
      * @param int $cmid The course module.
      * @param int $userid The user.
-     * @return bool False when it is still owed.
+     * @return bool|null False when it is still owed, null when it cannot be written any more.
      */
-    public function grant_waiting(int $cmid, int $userid): bool {
+    public function grant_waiting(int $cmid, int $userid): ?bool {
         if (!$this->manages($cmid)) {
-            return true;
+            return null;
         }
         $done = $this->grant_on($cmid, $userid);
         rebuild_course_cache($this->courseid, true);
@@ -1634,10 +1635,9 @@ class enableactivity_action extends action {
     }
 
     /**
-     * Deletes a action record from the 'local_coursedynamicrules_action' table. and related information with it.
+     * The course modules this action restricts.
      *
-     * @return bool True on success, false on failure.
-     * @throws \dml_exception A DML specific exception is thrown for any errors.
+     * @return int[]
      */
     public function gated_module_ids(): array {
         return array_values(array_map(static function ($cm): int {
@@ -1645,6 +1645,12 @@ class enableactivity_action extends action {
         }, (array) ($this->params->coursemodules ?? [])));
     }
 
+    /**
+     * Deletes a action record from the 'local_coursedynamicrules_action' table. and related information with it.
+     *
+     * @return bool True on success, false on failure.
+     * @throws \dml_exception A DML specific exception is thrown for any errors.
+     */
     #[\Override]
     public function delete() {
         $this->restore_coursemodules((array) ($this->params->coursemodules ?? []));

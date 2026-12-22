@@ -99,6 +99,21 @@ final class availability_lock_test extends \core_privacy\tests\provider_testcase
     }
 
     /**
+     * The rule an action belongs to.
+     *
+     * @param int $actionid The action.
+     * @return \local_coursedynamicrules\core\rule
+     */
+    private function rule_of(int $actionid): \local_coursedynamicrules\core\rule {
+        global $DB;
+
+        $ruleid = $DB->get_field('local_coursedynamicrules_action', 'ruleid', ['id' => $actionid]);
+        $record = $DB->get_record('local_coursedynamicrules_rule', ['id' => $ruleid]);
+
+        return new \local_coursedynamicrules\core\rule($record, []);
+    }
+
+    /**
      * Run every queued pending-write task.
      *
      * @return void
@@ -231,6 +246,58 @@ final class availability_lock_test extends \core_privacy\tests\provider_testcase
         $this->run_pending();
 
         $this->assertSame([(int) $student->id], $this->ids_of($cmid));
+    }
+
+    /**
+     * The engine switching a one-shot rule off does not cancel what that rule already owes.
+     *
+     * @return void
+     */
+    public function test_a_self_deactivated_rule_still_gets_its_grant_and_gate(): void {
+        [$course, $cmid, $actionid] = $this->course_with_gate_rule();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->hold($cmid);
+        $this->action($actionid, (int) $course->id)->on_rule_activated();
+        $this->action($actionid, (int) $course->id)->execute((object) ['userid' => (int) $student->id]);
+        $this->rule_of($actionid)->set_active(false);
+
+        $this->release();
+        $this->run_pending();
+
+        $this->assertSame([(int) $student->id], $this->ids_of($cmid));
+    }
+
+    /**
+     * A rule a person paused cancels what it owes, and the task says so.
+     *
+     * @return void
+     */
+    public function test_a_paused_rule_cancels_its_pending_writes_and_says_so(): void {
+        global $DB;
+
+        [$course, $cmid, $actionid] = $this->course_with_gate_rule();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->hold($cmid);
+        $this->action($actionid, (int) $course->id)->on_rule_activated();
+        $this->action($actionid, (int) $course->id)->execute((object) ['userid' => (int) $student->id]);
+        $rule = $this->rule_of($actionid);
+        $DB->update_record('local_coursedynamicrules_rule', (object) [
+            'id' => $rule->get_id(),
+            'active' => 0,
+            'timeautodeactivated' => null,
+        ]);
+
+        $this->release();
+        ob_start();
+        foreach (\core\task\manager::get_adhoc_tasks(pending_availability_task::class) as $task) {
+            $task->execute();
+        }
+        $output = ob_get_clean();
+
+        $this->assertSame('', $this->stored($cmid));
+        $this->assertFalse($DB->record_exists('local_coursedynamicrules_restnote', ['cmid' => $cmid]));
+        $this->assertStringContainsString('waiting grant dropped', $output);
+        $this->assertStringContainsString('waiting restriction dropped', $output);
     }
 
     /**

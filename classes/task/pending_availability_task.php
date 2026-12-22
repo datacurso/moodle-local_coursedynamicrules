@@ -99,9 +99,11 @@ class pending_availability_task extends \core\task\adhoc_task {
         $sql = "SELECT a.*, r.courseid
                   FROM {local_coursedynamicrules_action} a
                   JOIN {local_coursedynamicrules_rule} r ON r.id = a.ruleid
-                 WHERE a.id = :actionid AND r.active = 1";
+                 WHERE a.id = :actionid AND " . pending_writes::RULE_STILL_OWES;
         $record = $DB->get_record_sql($sql, ['actionid' => (int) $data->actionid]);
         if (!$record) {
+            mtrace('local_coursedynamicrules: waiting restriction dropped for action ' . (int) $data->actionid
+                . ' on course module ' . (int) $data->cmid . ': its rule was paused or deleted.');
             return true;
         }
         $action = new enableactivity_action($record, (int) $record->courseid);

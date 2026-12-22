@@ -42,6 +42,13 @@ class pending_writes {
     public const GRANT = 'pendinggrant';
 
     /**
+     * SQL, on the rule aliased r, for a rule whose owed grants and gates are still to be written: in force,
+     * or switched off by the engine after running (set_active() stamps timeautodeactivated, which any
+     * change a person makes to the switch clears). A rule a person paused or deleted cancels them.
+     */
+    public const RULE_STILL_OWES = '(r.active = 1 OR r.timeautodeactivated IS NOT NULL)';
+
+    /**
      * Record a write owed to a module and queue the task that makes it.
      *
      * @param int $cmid The course module.
@@ -172,7 +179,8 @@ class pending_writes {
     }
 
     /**
-     * Write a waiting grant, when the rule still wants it and the person can still receive it.
+     * Write a waiting grant, when the rule still owes it and the person can still receive it. A grant
+     * that cannot be written any more is reported in the task log before its row is dropped.
      *
      * @param \stdClass $row The restnote row.
      * @return bool False when it is still owed.
@@ -183,13 +191,25 @@ class pending_writes {
         $sql = "SELECT a.*, r.courseid
                   FROM {local_coursedynamicrules_action} a
                   JOIN {local_coursedynamicrules_rule} r ON r.id = a.ruleid
-                 WHERE a.id = :actionid AND r.active = 1";
+                 WHERE a.id = :actionid AND " . self::RULE_STILL_OWES;
         $record = $DB->get_record_sql($sql, ['actionid' => (int) $row->actionid]);
-        if (!$record || !$DB->record_exists('user', ['id' => $row->userid, 'deleted' => 0])) {
+        $dropped = 'local_coursedynamicrules: waiting grant dropped for action ' . (int) $row->actionid
+            . ' on course module ' . (int) $row->cmid . ': ';
+        if (!$record) {
+            mtrace($dropped . 'its rule was paused or deleted.');
+            return true;
+        }
+        if (!$DB->record_exists('user', ['id' => $row->userid, 'deleted' => 0])) {
+            mtrace($dropped . 'the account was deleted.');
             return true;
         }
         $action = new enableactivity_action($record, (int) $record->courseid);
+        $written = $action->grant_waiting((int) $row->cmid, (int) $row->userid);
+        if ($written === null) {
+            mtrace($dropped . 'the action no longer restricts that activity.');
+            return true;
+        }
 
-        return $action->grant_waiting((int) $row->cmid, (int) $row->userid);
+        return $written;
     }
 }
