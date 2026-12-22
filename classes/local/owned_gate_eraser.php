@@ -155,7 +155,13 @@ class owned_gate_eraser {
         $courseids = [];
         $ambiguous = [];
         foreach (self::modules_holding($userid) as $cmid) {
-            $result = self::erase($cmid, [$userid]);
+            $result = ['courseid' => null, 'ambiguous' => false];
+            $done = availability_lock::run($cmid, static function () use ($cmid, $userid, &$result): void {
+                $result = self::erase($cmid, [$userid]);
+            });
+            if (!$done) {
+                pending_writes::record($cmid, [$userid], pending_writes::REVOKE);
+            }
             if ($result['courseid'] !== null) {
                 $courseids[$result['courseid']] = $result['courseid'];
             }

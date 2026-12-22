@@ -24,7 +24,9 @@ use core_privacy\local\request\userlist;
 use core_privacy\local\request\writer;
 use core_privacy\local\request\transform;
 use local_coursedynamicrules\local\limit_refusal;
+use local_coursedynamicrules\local\availability_lock;
 use local_coursedynamicrules\local\owned_gate_eraser;
+use local_coursedynamicrules\local\pending_writes;
 use local_coursedynamicrules\local\provider_dependency;
 use local_coursedynamicrules\local\remote_erasure;
 use local_coursedynamicrules\local\remote_export_client;
@@ -209,6 +211,9 @@ class provider implements
     \core_privacy\local\metadata\provider,
     \core_privacy\local\request\core_userlist_provider,
     \core_privacy\local\request\plugin\provider {
+    /** @var bool Whether an erasure of the current call found a module busy. */
+    private static $pending = false;
+
     /**
      * Describe the personal data leaving Moodle for external processing.
      *
@@ -581,6 +586,7 @@ class provider implements
         // Every approved course is stamped before anything is sent, so a request covering all of the
         // user's courses goes out as one user-wide erasure instead of one per course.
         self::erase_remote_requests($userid, $requestcourseids);
+        self::raise_if_pending();
     }
 
     /**
@@ -610,6 +616,7 @@ class provider implements
         if ($courseid !== null) {
             rebuild_course_cache($courseid, true);
         }
+        self::raise_if_pending();
     }
 
     /**
@@ -643,6 +650,7 @@ class provider implements
         if ($courseid !== null) {
             rebuild_course_cache($courseid, true);
         }
+        self::raise_if_pending();
     }
 
     /**
@@ -656,7 +664,16 @@ class provider implements
      */
     private static function export_restore_notes(\context $context, int $userid): void {
         $notes = [];
+        $pending = [];
         foreach (restore_note::of_user_in_module($userid, (int) $context->instanceid) as $row) {
+            if (in_array($row->reason, [pending_writes::ERASE, pending_writes::REVOKE, pending_writes::GRANT], true)) {
+                $pending[] = (object) [
+                    'reason' => $row->reason,
+                    'explained' => get_string('privacy:export:pending:' . $row->reason, 'local_coursedynamicrules'),
+                    'timecreated' => transform::datetime((int) $row->timecreated),
+                ];
+                continue;
+            }
             $known = [restore_note::REASON_INFERRED, restore_note::REASON_TOOLARGE];
             $reason = in_array($row->reason, $known, true) ? $row->reason : restore_note::REASON_AMBIGUOUS;
             $notes[] = (object) [
@@ -665,6 +682,7 @@ class provider implements
                 'timecreated' => transform::datetime((int) $row->timecreated),
             ];
         }
+        self::export_pending_writes($context, $pending);
         if ($notes === []) {
             return;
         }
@@ -678,6 +696,26 @@ class provider implements
                 'notes' => $notes,
                 'whatthismeans' => get_string('privacy:export:restorenoteexplained', 'local_coursedynamicrules'),
             ]
+        );
+    }
+
+    /**
+     * Export the changes to a module's restrictions still waiting to be made for the user.
+     *
+     * @param \context $context The module context.
+     * @param \stdClass[] $pending The changes.
+     * @return void
+     */
+    private static function export_pending_writes(\context $context, array $pending): void {
+        if ($pending === []) {
+            return;
+        }
+        // Long translations of the folder name are shortened with filelib.php functions (export_restore_notes()).
+        global $CFG;
+        require_once($CFG->libdir . '/filelib.php');
+        writer::with_context($context)->export_data(
+            [get_string('privacy:export:pending', 'local_coursedynamicrules')],
+            (object) ['changes' => $pending]
         );
     }
 
@@ -723,12 +761,61 @@ class provider implements
             return null;
         }
         $cmid = (int) $context->instanceid;
-        // Listed BEFORE anything is edited: the AI activity key is derived from a student id, and once the
-        // restrictions are emptied nothing is left to verify it against.
-        $ids = $userids ?? array_values(array_unique(array_merge(
+        $courseid = null;
+        $done = availability_lock::run($cmid, static function () use ($cmid, $userids, &$courseid): void {
+            $courseid = self::erase_module($cmid, $userids);
+        });
+        if ($done) {
+            return $courseid;
+        }
+        // Not made: recorded, so it is made later, and the caller must not report it done.
+        pending_writes::record($cmid, $userids ?? self::users_of_module($cmid), pending_writes::ERASE);
+        mtrace('local_coursedynamicrules: course module ' . $cmid . ' is busy; its erasure is pending.');
+        self::$pending = true;
+
+        return null;
+    }
+
+    /**
+     * Every user the restrictions of a module name, the plugin's AI activity key included.
+     *
+     * @param int $cmid The course module.
+     * @return int[]
+     */
+    private static function users_of_module(int $cmid): array {
+        return array_values(array_unique(array_merge(
             user_restriction_eraser::users_in_module($cmid),
             owned_gate_eraser::users_in_module($cmid)
         )));
+    }
+
+    /**
+     * Fail the request when a module it covers could not be erased yet.
+     *
+     * Core marks the request completed whatever a provider does; raising is the channel that tells the
+     * data protection officer that it was not, and the erasure itself stays recorded.
+     *
+     * @return void
+     */
+    private static function raise_if_pending(): void {
+        if (!self::$pending) {
+            return;
+        }
+        self::$pending = false;
+        throw new \moodle_exception('erasurepending', 'local_coursedynamicrules');
+    }
+
+    /**
+     * The body of erase_in(), run while holding the lock of the module.
+     *
+     * @param int $cmid The course module.
+     * @param int[]|null $userids The ids to remove, or null to remove every id.
+     * @return int|null The course whose cache must be rebuilt, or null when nothing changed.
+     */
+    private static function erase_module(int $cmid, ?array $userids): ?int {
+        // Listed BEFORE anything is edited: the AI activity key is derived from a student id, and once the
+        // restrictions are emptied nothing is left to verify it against.
+        $ids = $userids ?? self::users_of_module($cmid);
         $named = user_restriction_eraser::erase($cmid, $ids);
         $owned = owned_gate_eraser::erase($cmid, $ids);
         restore_note::forget_users_in_module($cmid, $userids);

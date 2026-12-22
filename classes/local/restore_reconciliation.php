@@ -62,19 +62,31 @@ class restore_reconciliation {
 
         [$listing, $active] = self::actions_by_module($courseid, $actionids);
         $attributed = 0;
+        $busy = false;
         foreach ($listing as $cmid => $listedby) {
-            $cm = $DB->get_record('course_modules', ['id' => $cmid, 'course' => $courseid], 'id, availability');
-            $root = $cm ? json_decode((string) $cm->availability) : null;
-            if (!$root instanceof \stdClass) {
-                continue;
-            }
             $listedby = array_values(array_unique($listedby));
-            if (self::reconcile_module($courseid, $cm, $root, $listedby, $active, $actionids !== null)) {
-                $attributed++;
-            }
+            $done = availability_lock::run(
+                (int) $cmid,
+                static function () use ($courseid, $cmid, $listedby, $active, $actionids, &$attributed): void {
+                    global $DB;
+                    $cm = $DB->get_record('course_modules', ['id' => $cmid, 'course' => $courseid], 'id, availability');
+                    $root = $cm ? json_decode((string) $cm->availability) : null;
+                    if (!$root instanceof \stdClass) {
+                        return;
+                    }
+                    if (self::reconcile_module($courseid, $cm, $root, $listedby, $active, $actionids !== null)) {
+                        $attributed++;
+                    }
+                }
+            );
+            $busy = $busy || !$done;
         }
         if ($attributed > 0) {
             rebuild_course_cache($courseid, true);
+        }
+        if ($busy) {
+            // The reconciliation task fails and core runs it again.
+            throw new \moodle_exception('availabilitybusy', 'local_coursedynamicrules');
         }
 
         return $attributed;
