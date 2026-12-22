@@ -268,29 +268,60 @@ class gate_fingerprint {
         string $fingerprint,
         string $fingerprint2 = ''
     ): array {
-        $owned = enableactivity_action::owned_user_nodes($root);
+        $wanted = [[$fingerprint, $fingerprint2]];
 
-        $matches = [];
+        return self::matching_nodes_of($root, $sourceactionid, $restoredactionid, $wanted)[0];
+    }
+
+    /**
+     * matching_nodes() for every gate the backup recorded for one action on one module.
+     *
+     * The tree is walked and each of its nodes hashed once, whatever the number of gates: matching
+     * them one by one costs their number times the nodes times the length of a level's summary.
+     *
+     * @param \stdClass $root The decoded restored tree.
+     * @param int $sourceactionid The action id the backup recorded.
+     * @param int $restoredactionid The id that action was restored under.
+     * @param array $gates List of [version 1 fingerprint, version 2 fingerprint or empty].
+     * @return array The matching nodes of each gate, keyed as $gates.
+     */
+    public static function matching_nodes_of(
+        \stdClass $root,
+        int $sourceactionid,
+        int $restoredactionid,
+        array $gates
+    ): array {
+        $wanted = array_flip(array_column($gates, 0));
+        $owned = [];
+        foreach (enableactivity_action::owned_user_nodes($root) as $node) {
+            $owned[spl_object_id($node)] = true;
+        }
+
+        $byids = [];
+        $byposition = [];
         foreach (self::positions($root) as $located) {
             $node = $located['node'];
             $actionid = enableactivity_action::action_id_of($node);
-            $candidate = $actionid === null || ($actionid === $restoredactionid && in_array($node, $owned, true));
+            $candidate = $actionid === null || ($actionid === $restoredactionid && isset($owned[spl_object_id($node)]));
             if (!$candidate) {
                 continue;
             }
             $userids = owned_gate_eraser::userids_of($node);
             // Version 1 covers the action and the ids, which version 2 covers too: a node it rules out
             // is not hashed with its siblings.
-            $matched = $fingerprint === '' || hash_equals($fingerprint, self::of($sourceactionid, $userids));
-            if ($matched && $fingerprint2 !== '') {
-                $position = $located['path'] . $located['siblings'];
-                $matched = hash_equals($fingerprint2, self::of_v2($sourceactionid, $userids, $position));
+            $fingerprint = self::of($sourceactionid, $userids);
+            if (!isset($wanted[$fingerprint])) {
+                continue;
             }
-            if ($matched) {
-                $matches[] = $node;
-            }
+            $position = $located['path'] . $located['siblings'];
+            $byids[$fingerprint][] = $node;
+            $byposition[$fingerprint . self::of_v2($sourceactionid, $userids, $position)][] = $node;
         }
 
-        return $matches;
+        return array_map(static function (array $gate) use ($byids, $byposition): array {
+            [$fingerprint, $fingerprint2] = $gate;
+
+            return $fingerprint2 === '' ? $byids[$fingerprint] ?? [] : $byposition[$fingerprint . $fingerprint2] ?? [];
+        }, $gates);
     }
 }

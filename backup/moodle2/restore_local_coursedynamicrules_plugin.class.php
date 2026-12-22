@@ -510,49 +510,64 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
         $courseid = $this->task->get_courseid();
         $remarked = 0;
         $ambiguous = 0;
+        // Grouped by module and action, so each tree is read, hashed and written once.
+        $recorded = [];
         foreach ($this->gates as $gate) {
             $newcmid = $this->get_mapped_cmid($gate->cmid);
             $newactionid = (int) $this->get_mappingid('local_coursedynamicrules_action', $gate->actionid);
             if ($newcmid === null || $newactionid <= 0) {
                 continue;
             }
+            $recorded[$newcmid][(int) $gate->actionid . ':' . $newactionid][] = [
+                (string) $gate->fingerprint,
+                (string) ($gate->fingerprint2 ?? ''),
+            ];
+        }
+        foreach ($recorded as $newcmid => $actions) {
             $cm = $DB->get_record('course_modules', ['id' => $newcmid, 'course' => $courseid], 'id, idnumber, availability');
             $root = $cm ? json_decode((string) $cm->availability) : null;
             if (!$root instanceof \stdClass) {
                 continue;
             }
 
-            $nodes = \local_coursedynamicrules\local\gate_fingerprint::matching_nodes(
-                $root,
-                (int) $gate->actionid,
-                $newactionid,
-                (string) $gate->fingerprint,
-                (string) ($gate->fingerprint2 ?? '')
-            );
-            if (count($nodes) > 1) {
-                $ambiguous++;
-                foreach ($nodes as $node) {
-                    \local_coursedynamicrules\local\restore_note::record(
-                        (int) $courseid,
-                        (int) $cm->id,
-                        $newactionid,
-                        \local_coursedynamicrules\local\owned_gate_eraser::userids_of($node),
-                        \local_coursedynamicrules\local\restore_note::REASON_AMBIGUOUS
-                    );
+            $marked = false;
+            foreach ($actions as $key => $gates) {
+                [$sourceactionid, $newactionid] = array_map('intval', explode(':', $key));
+                $matched = \local_coursedynamicrules\local\gate_fingerprint::matching_nodes_of(
+                    $root,
+                    $sourceactionid,
+                    $newactionid,
+                    $gates
+                );
+                foreach ($matched as $nodes) {
+                    if (count($nodes) > 1) {
+                        $ambiguous++;
+                        foreach ($nodes as $node) {
+                            \local_coursedynamicrules\local\restore_note::record(
+                                (int) $courseid,
+                                (int) $cm->id,
+                                $newactionid,
+                                \local_coursedynamicrules\local\owned_gate_eraser::userids_of($node),
+                                \local_coursedynamicrules\local\restore_note::REASON_AMBIGUOUS
+                            );
+                        }
+                        continue;
+                    }
+                    if (count($nodes) === 0) {
+                        continue;
+                    }
+
+                    \local_coursedynamicrules\action\enableactivity\enableactivity_action::mark_node($nodes[0], $newactionid);
+                    $marked = true;
+                    $this->rekey_reattributed_ai_activity($cm, $newactionid, $nodes[0]);
                 }
-                continue;
-            }
-            if (count($nodes) === 0) {
-                continue;
             }
 
-            \local_coursedynamicrules\action\enableactivity\enableactivity_action::mark_node($nodes[0], $newactionid);
-            $encoded = json_encode($root);
+            $encoded = $marked ? json_encode($root) : false;
             if (is_string($encoded) && $encoded !== $cm->availability) {
                 $DB->set_field('course_modules', 'availability', $encoded, ['id' => $cm->id]);
                 $remarked++;
             }
-            $this->rekey_reattributed_ai_activity($cm, $newactionid, $nodes[0]);
         }
 
         if ($ambiguous > 0) {
@@ -716,7 +731,7 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
      *
      * Core does not remap the ids of availability_user, so after a restore from another site, or without
      * user data, an id names nobody or somebody else (CDR-PRIV-002-R2). Only the restrictions carrying this
-     * plugin's marker are emptied, adopted ones included, of the modules this restore created
+     * plugin's marker are emptied (adopted ones only after a restore from another site), of the modules this restore created
      * (restored_id_cleaner). The marked node stays, closed, and
      * the restored rule writes this site's students into it on its next run; the AI activity key, derived
      * from the source student, is cleared. What carries no marker keeps its restore note.
