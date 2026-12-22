@@ -45,19 +45,15 @@ use local_coursedynamicrules\action\enableactivity\enableactivity_action;
  * choosing to the plugin. That grants nothing new: restoring a course already lets that person write
  * the activity restrictions themselves (internal security review, 2026-11-20).
  *
+ * Trees of any size are fingerprinted and matched: a tree left out would keep, after a restore from
+ * another site, ids nothing attributes. The walk is linear and the sibling summary of a level is one
+ * string shared by its nodes, so memory stays linear too.
+ *
  * @package    local_coursedynamicrules
  * @copyright  2026 Industria Elearning <info@industriaelearning.com>
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class gate_fingerprint {
-    /**
-     * The most nodes a tree may have for any of its nodes to be matched (internal security review,
-     * 2026-11-20). The restriction editor builds trees of a handful of conditions; a tree beyond this
-     * is not one the plugin wrote into, and walking it would only cost time. Beyond it nothing is
-     * fingerprinted by the backup and nothing is matched or reconciled by the restore.
-     */
-    public const MAX_TREE_NODES = 500;
-
     /**
      * The fingerprint of a node listing the given users, written by the given action.
      *
@@ -98,42 +94,17 @@ class gate_fingerprint {
      * indexes and changes the siblings. Then the version 2 fingerprint simply does not match, and the
      * restore claims nothing - it never claims a different node.
      *
-     * A tree with more than MAX_TREE_NODES nodes yields no position at all, so no fingerprint matches in
-     * it and nothing is claimed there.
+     * The position is given in two parts, the path and the siblings, to be joined for of_v2(): the
+     * siblings are the same for every node of a level.
      *
      * @param object $root A decoded availability tree.
-     * @return array List of ['node' => \stdClass, 'position' => string].
+     * @return array List of ['node' => \stdClass, 'path' => string, 'siblings' => string].
      */
     public static function positions(object $root): array {
-        $budget = self::MAX_TREE_NODES;
-        if (!self::within_cap($root, $budget)) {
-            return [];
-        }
+        $found = [];
+        self::positions_below($root, '', $found);
 
-        return self::positions_below($root, '');
-    }
-
-    /**
-     * Whether a tree has at most the remaining budget of nodes; the budget is spent as nodes are counted.
-     *
-     * @param object $node A decoded node or subtree.
-     * @param int $budget Nodes still allowed.
-     * @return bool
-     */
-    private static function within_cap(object $node, int &$budget): bool {
-        if (--$budget < 0) {
-            return false;
-        }
-        if (isset($node->type)) {
-            return true;
-        }
-        foreach ((array) ($node->c ?? []) as $child) {
-            if (is_object($child) && !self::within_cap($child, $budget)) {
-                return false;
-            }
-        }
-
-        return true;
+        return $found;
     }
 
     /**
@@ -144,11 +115,12 @@ class gate_fingerprint {
      *
      * @param object $root The level.
      * @param string $path The path down to it.
-     * @return array List of ['node' => \stdClass, 'position' => string].
+     * @param array $found The positions so far, appended to rather than merged so the walk stays linear.
+     * @return void
      */
-    private static function positions_below(object $root, string $path): array {
+    private static function positions_below(object $root, string $path, array &$found): void {
         if (isset($root->type)) {
-            return [];
+            return;
         }
         $op = (string) ($root->op ?? '&');
         $children = array_values((array) ($root->c ?? []));
@@ -167,24 +139,21 @@ class gate_fingerprint {
         }
         $siblings = implode(',', $summaries);
 
-        $found = [];
         foreach ($children as $index => $child) {
             if (!is_object($child)) {
                 continue;
             }
             $step = $path . '/' . $op . $index;
             if (!isset($child->type)) {
-                $found = array_merge($found, self::positions_below($child, $step));
+                self::positions_below($child, $step, $found);
                 continue;
             }
             if ($child->type !== 'user') {
                 continue;
             }
             $shown = array_key_exists($index, $showc) ? (int) (bool) $showc[$index] : (int) !empty($root->show);
-            $found[] = ['node' => $child, 'position' => $step . ':h' . $shown . '|' . $siblings];
+            $found[] = ['node' => $child, 'path' => $step . ':h' . $shown . '|', 'siblings' => $siblings];
         }
-
-        return $found;
     }
 
     /**
@@ -268,7 +237,7 @@ class gate_fingerprint {
                     'cmid' => (int) $module->id,
                     'actionid' => $actionid,
                     'fingerprint' => self::of($actionid, $userids),
-                    'fingerprint2' => self::of_v2($actionid, $userids, $located['position']),
+                    'fingerprint2' => self::of_v2($actionid, $userids, $located['path'] . $located['siblings']),
                 ];
             }
         }
@@ -310,9 +279,13 @@ class gate_fingerprint {
                 continue;
             }
             $userids = owned_gate_eraser::userids_of($node);
-            $matched = $fingerprint2 !== ''
-                ? hash_equals($fingerprint2, self::of_v2($sourceactionid, $userids, $located['position']))
-                : hash_equals($fingerprint, self::of($sourceactionid, $userids));
+            // Version 1 covers the action and the ids, which version 2 covers too: a node it rules out
+            // is not hashed with its siblings.
+            $matched = $fingerprint === '' || hash_equals($fingerprint, self::of($sourceactionid, $userids));
+            if ($matched && $fingerprint2 !== '') {
+                $position = $located['path'] . $located['siblings'];
+                $matched = hash_equals($fingerprint2, self::of_v2($sourceactionid, $userids, $position));
+            }
             if ($matched) {
                 $matches[] = $node;
             }

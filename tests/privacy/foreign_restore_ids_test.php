@@ -199,6 +199,74 @@ final class foreign_restore_ids_test extends \advanced_testcase {
     }
 
     /**
+     * A tree of more than 500 conditions loses the gate ids of another site like any other.
+     *
+     * One gate shares its module with a teacher's restriction, so only the backup's fingerprint can tell
+     * it apart once core has dropped the marker; the other was only adopted on the source site.
+     *
+     * @return void
+     */
+    public function test_large_trees_lose_the_gate_ids_of_another_site(): void {
+        global $DB;
+
+        [$course, $cmid, $actionid] = $this->course_with_gate_rule();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $listed = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $other = $this->getDataGenerator()->create_module('page', ['course' => $course->id, 'completion' => 1]);
+        $second = (int) $this->getDataGenerator()->create_module('page', ['course' => $course->id])->cmid;
+        $filler = array_fill(0, 600, (object) ['type' => 'date', 'd' => '>=', 't' => 1]);
+        $completion = $this->completion_on((int) $other->cmid);
+        $gate = $this->gate_node([$student->id], $actionid);
+        $this->set_tree($cmid, array_merge([$gate, $this->user_node([$listed->id]), $completion], $filler));
+        $adopted = $this->gate_node([$student->id], $actionid);
+        $adopted->sourceadopted = true;
+        $this->set_tree($second, array_merge([$adopted, $completion], $filler));
+        $params = ['coursemodules' => [['id' => $cmid], ['id' => $second]]];
+        $DB->set_field('local_coursedynamicrules_action', 'params', json_encode($params), ['id' => $actionid]);
+        $backupid = $this->take_backup(\backup::TYPE_1COURSE, (int) $course->id);
+        $this->become_another_site();
+
+        $newcourseid = $this->restore_as_new_course($backupid);
+
+        $restored = $DB->get_records_select(
+            'course_modules',
+            'course = ? AND availability IS NOT NULL',
+            [$newcourseid],
+            'id',
+            'id'
+        );
+        $this->assertCount(2, $restored);
+        [$first, $last] = array_keys($restored);
+        $this->assertSame([(int) $listed->id], $this->ids_of($first), 'Only the teacher\'s restriction keeps its id.');
+        $this->assertSame([], $this->ids_of($last), 'Ids of the source site survived in an adopted gate.');
+    }
+
+    /**
+     * An erasure reaches a user restriction deep in a tree of more than 500 conditions.
+     *
+     * @return void
+     */
+    public function test_an_erasure_reaches_a_node_of_a_large_tree(): void {
+        [$course, $cmid] = $this->course_with_gate_rule();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $filler = array_fill(0, 600, (object) ['type' => 'date', 'd' => '>=', 't' => 1]);
+        $group = (object) ['op' => '&', 'c' => [$this->user_node([$student->id])]];
+        $this->set_tree($cmid, array_merge($filler, [$group]));
+
+        $contexts = array_map('intval', provider::get_contexts_for_userid((int) $student->id)->get_contextids());
+        $this->assertContains((int) \context_module::instance($cmid)->id, $contexts);
+        $approved = new \core_privacy\local\request\approved_contextlist($student, 'local_coursedynamicrules', $contexts);
+        provider::export_user_data($approved);
+        $exported = \core_privacy\local\request\writer::with_context(\context_module::instance($cmid))->get_data(
+            [get_string('privacy:export:namedrestriction', 'local_coursedynamicrules')]
+        );
+        $this->assertSame(1, $exported->restrictions ?? null);
+        provider::delete_data_for_user($approved);
+
+        $this->assertStringNotContainsString((string) $student->id, $this->stored($cmid));
+    }
+
+    /**
      * Back an activity up and restore it into an empty course.
      *
      * @param int $cmid The module.
