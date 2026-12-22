@@ -41,7 +41,7 @@ class restore_note {
     /** @var string A node was attributed by deduction, which the privacy provider does not trust. */
     public const REASON_INFERRED = 'inferred';
 
-    /** @var string A restriction an erasure could not rewrite, because its tree is too large. */
+    /** @var string A restriction an erasure could not rewrite, because its tree cannot be written back. */
     public const REASON_TOOLARGE = 'toolarge';
 
     /**
@@ -160,7 +160,9 @@ class restore_note {
      */
     public static function forget_user(int $userid): void {
         global $DB;
-        $DB->delete_records(self::TABLE, ['userid' => $userid]);
+        // An erasure still owed to a module keeps its row until it is made (pending_writes).
+        [$insql, $params] = $DB->get_in_or_equal([pending_writes::ERASE, pending_writes::REVOKE], SQL_PARAMS_NAMED, 'owed', false);
+        $DB->delete_records_select(self::TABLE, "userid = :userid AND reason $insql", $params + ['userid' => $userid]);
     }
 
     /**

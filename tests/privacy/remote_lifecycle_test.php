@@ -450,6 +450,44 @@ final class remote_lifecycle_test extends \core_privacy\tests\provider_testcase 
     }
 
     /**
+     * An account deleted while its activity is generated is not named by the activity created afterwards.
+     */
+    public function test_an_account_deleted_during_generation_is_not_named_by_the_activity(): void {
+        global $DB;
+        $this->require_ai_stack();
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student', ['firstname' => 'Baltasar']);
+        $actionid = $this->ai_action((int) $course->id);
+        $result = $this->page_result();
+        array_walk_recursive($result, static function (&$value, $key): void {
+            if ($key === 'name' || $key === 'text') {
+                $value = 'Hola, [STUDENT_FIRSTNAME]. ' . $value;
+            }
+        });
+        testable_createaiactivity_action::$client = $this->ai_client(
+            function (string $method, string $path) use ($student, $result): ?array {
+                if (strpos($path, '/activity/init') === 0) {
+                    return ['thread_id' => 'thread-late'];
+                }
+                delete_user($student);
+                return $result;
+            }
+        );
+        testable_createaiactivity_action::$streamevent = ['type' => 'completed'];
+
+        $this->execute_action($actionid, $course, $student);
+
+        $page = $DB->get_record('page', ['course' => $course->id], '*', MUST_EXIST);
+        $this->assertStringNotContainsString('Baltasar', $page->name . $page->intro . $page->content);
+        $this->assertStringContainsString('Student', $page->name . $page->content);
+        $cm = $DB->get_record('course_modules', ['course' => $course->id, 'instance' => $page->id], '*', MUST_EXIST);
+        $this->assertSame('', (string) $cm->idnumber);
+        $this->assertStringNotContainsString((string) $student->id, json_encode(json_decode($cm->availability)->c[0]->userids));
+    }
+
+    /**
      * A busy erasure lock alone never marks a live request for erasure: its row just gets the module.
      *
      * The lock may be held by an erasure of the student's other requests.

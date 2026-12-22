@@ -30,6 +30,9 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
     /** @var array<int, string> Source role id => source role shortname, from the backup file. */
     protected $notificationroleshortnames = [];
 
+    /** @var bool Whether the module step emptied the ids of its module. */
+    protected $emptiedmodule = false;
+
     /** @var \stdClass[] The gates the backup recorded (cmid, actionid, fingerprint, fingerprint2), in file order. */
     protected $gates = [];
 
@@ -88,6 +91,81 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
         ];
     }
 
+
+    /**
+     * Connect to the restore of one module, so a restore without the course pass is cleaned too.
+     *
+     * The plugin writes no module data in a backup; the path only makes core call the methods below.
+     *
+     * @return restore_path_element[]
+     */
+    protected function define_module_plugin_structure() {
+        return [
+            new restore_path_element(
+                'local_coursedynamicrules_module',
+                $this->get_pathfor('/coursedynamicrules_module')
+            ),
+        ];
+    }
+
+    /**
+     * Never called: see define_module_plugin_structure().
+     *
+     * @param array $data
+     * @return void
+     */
+    public function process_local_coursedynamicrules_module($data) {
+    }
+
+    /**
+     * Empty the ids of a module restored from another site without the course pass of this plugin.
+     *
+     * That is a single activity, or a merge into an existing course. It runs as soon as the module is
+     * created, before core re-encodes its restrictions and can drop the marker. Where the course pass
+     * runs, it must find the ids still there to match the gates the backup recorded. Ids of this site
+     * are left: they stand for the same people, and no restored rule would write them again.
+     *
+     * @return void
+     */
+    public function after_execute_module() {
+        if ($this->task->is_samesite() || $this->has_course_pass()) {
+            return;
+        }
+        $this->emptiedmodule = \local_coursedynamicrules\local\restored_id_cleaner::empty_restrictions(
+            (int) $this->task->get_moduleid(),
+            (int) $this->task->get_courseid(),
+            true
+        );
+    }
+
+    /**
+     * Once the module is complete, drop the AI key derived from a source student and refresh the course.
+     *
+     * @return void
+     */
+    public function after_restore_module() {
+        if (!$this->emptiedmodule) {
+            return;
+        }
+        \local_coursedynamicrules\local\restored_id_cleaner::clear_ai_key((int) $this->task->get_moduleid());
+        rebuild_course_cache((int) $this->task->get_courseid(), true);
+    }
+
+    /**
+     * Whether this restore also restores the course settings, which runs after_restore_course().
+     *
+     * @return bool
+     */
+    protected function has_course_pass(): bool {
+        if ($this->task->get_info()->type !== backup::TYPE_1COURSE) {
+            return false;
+        }
+        if ($this->task->get_target() == backup::TARGET_NEW_COURSE) {
+            return true;
+        }
+
+        return $this->task->setting_exists('overwrite_conf') && (bool) $this->task->get_setting_value('overwrite_conf');
+    }
 
     /**
      * Record a notification role reference exported by the backup.
@@ -432,49 +510,64 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
         $courseid = $this->task->get_courseid();
         $remarked = 0;
         $ambiguous = 0;
+        // Grouped by module and action, so each tree is read, hashed and written once.
+        $recorded = [];
         foreach ($this->gates as $gate) {
             $newcmid = $this->get_mapped_cmid($gate->cmid);
             $newactionid = (int) $this->get_mappingid('local_coursedynamicrules_action', $gate->actionid);
             if ($newcmid === null || $newactionid <= 0) {
                 continue;
             }
+            $recorded[$newcmid][(int) $gate->actionid . ':' . $newactionid][] = [
+                (string) $gate->fingerprint,
+                (string) ($gate->fingerprint2 ?? ''),
+            ];
+        }
+        foreach ($recorded as $newcmid => $actions) {
             $cm = $DB->get_record('course_modules', ['id' => $newcmid, 'course' => $courseid], 'id, idnumber, availability');
             $root = $cm ? json_decode((string) $cm->availability) : null;
             if (!$root instanceof \stdClass) {
                 continue;
             }
 
-            $nodes = \local_coursedynamicrules\local\gate_fingerprint::matching_nodes(
-                $root,
-                (int) $gate->actionid,
-                $newactionid,
-                (string) $gate->fingerprint,
-                (string) ($gate->fingerprint2 ?? '')
-            );
-            if (count($nodes) > 1) {
-                $ambiguous++;
-                foreach ($nodes as $node) {
-                    \local_coursedynamicrules\local\restore_note::record(
-                        (int) $courseid,
-                        (int) $cm->id,
-                        $newactionid,
-                        \local_coursedynamicrules\local\owned_gate_eraser::userids_of($node),
-                        \local_coursedynamicrules\local\restore_note::REASON_AMBIGUOUS
-                    );
+            $marked = false;
+            foreach ($actions as $key => $gates) {
+                [$sourceactionid, $newactionid] = array_map('intval', explode(':', $key));
+                $matched = \local_coursedynamicrules\local\gate_fingerprint::matching_nodes_of(
+                    $root,
+                    $sourceactionid,
+                    $newactionid,
+                    $gates
+                );
+                foreach ($matched as $nodes) {
+                    if (count($nodes) > 1) {
+                        $ambiguous++;
+                        foreach ($nodes as $node) {
+                            \local_coursedynamicrules\local\restore_note::record(
+                                (int) $courseid,
+                                (int) $cm->id,
+                                $newactionid,
+                                \local_coursedynamicrules\local\owned_gate_eraser::userids_of($node),
+                                \local_coursedynamicrules\local\restore_note::REASON_AMBIGUOUS
+                            );
+                        }
+                        continue;
+                    }
+                    if (count($nodes) === 0) {
+                        continue;
+                    }
+
+                    \local_coursedynamicrules\action\enableactivity\enableactivity_action::mark_node($nodes[0], $newactionid);
+                    $marked = true;
+                    $this->rekey_reattributed_ai_activity($cm, $newactionid, $nodes[0]);
                 }
-                continue;
-            }
-            if (count($nodes) === 0) {
-                continue;
             }
 
-            \local_coursedynamicrules\action\enableactivity\enableactivity_action::mark_node($nodes[0], $newactionid);
-            $encoded = json_encode($root);
+            $encoded = $marked ? json_encode($root) : false;
             if (is_string($encoded) && $encoded !== $cm->availability) {
                 $DB->set_field('course_modules', 'availability', $encoded, ['id' => $cm->id]);
                 $remarked++;
             }
-            $this->rekey_reattributed_ai_activity($cm, $newactionid, $nodes[0]);
         }
 
         if ($ambiguous > 0) {
@@ -637,10 +730,11 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
      * Empty the plugin's restrictions when the restored user ids do not stand for this site's students.
      *
      * Core does not remap the ids of availability_user, so after a restore from another site, or without
-     * user data, an id names nobody or somebody else (CDR-PRIV-002-R2). Only the restrictions this plugin
-     * can attribute are emptied, of the modules this restore created. The marked node stays, closed, and
+     * user data, an id names nobody or somebody else (CDR-PRIV-002-R2). Only the restrictions carrying this
+     * plugin's marker are emptied (adopted ones only after a restore from another site), of the modules this restore created
+     * (restored_id_cleaner). The marked node stays, closed, and
      * the restored rule writes this site's students into it on its next run; the AI activity key, derived
-     * from the source student, is cleared. What could not be attributed keeps its restore note.
+     * from the source student, is cleared. What carries no marker keeps its restore note.
      *
      * @return void
      */
@@ -654,34 +748,11 @@ class restore_local_coursedynamicrules_plugin extends restore_local_plugin {
         $courseid = (int) $this->task->get_courseid();
         $changed = false;
         foreach ($this->get_restored_course_module_ids() as $cmid) {
-            $cm = $DB->get_record('course_modules', ['id' => $cmid, 'course' => $courseid], 'id, idnumber, availability');
-            $root = $cm ? json_decode((string) $cm->availability) : null;
-            if (!$root instanceof \stdClass) {
-                continue;
+            $foreign = !$this->task->is_samesite();
+            if (\local_coursedynamicrules\local\restored_id_cleaner::empty_restrictions($cmid, $courseid, $foreign)) {
+                \local_coursedynamicrules\local\restored_id_cleaner::clear_ai_key($cmid);
+                $changed = true;
             }
-            $dropped = false;
-            foreach (\local_coursedynamicrules\action\enableactivity\enableactivity_action::owned_user_nodes($root) as $node) {
-                if (\local_coursedynamicrules\local\owned_gate_eraser::userids_of($node) !== []) {
-                    $node->userids = [];
-                    unset($node->userid);
-                    $dropped = true;
-                }
-            }
-            if (!$dropped) {
-                continue;
-            }
-            $encoded = json_encode($root);
-            if (!is_string($encoded)) {
-                continue;
-            }
-            $DB->set_field('course_modules', 'availability', $encoded, ['id' => $cm->id]);
-            if (strpos((string) $cm->idnumber, \local_coursedynamicrules\local\aiactivity_key::PREFIX) === 0) {
-                \local_coursedynamicrules\action\createaiactivity\createaiactivity_action::set_generated_module_key(
-                    (int) $cm->id,
-                    ''
-                );
-            }
-            $changed = true;
         }
         if ($changed) {
             $this->task->log(

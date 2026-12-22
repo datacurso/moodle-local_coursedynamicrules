@@ -27,6 +27,8 @@ use local_coursedynamicrules\helper\component_renderer;
 use local_coursedynamicrules\helper\course_students;
 use local_coursedynamicrules\local\aiactivity_key;
 use local_coursedynamicrules\local\limit_refusal;
+use local_coursedynamicrules\local\generated_text_eraser;
+use local_coursedynamicrules\local\owned_gate_eraser;
 use local_coursedynamicrules\local\payload_anonymizer;
 use local_coursedynamicrules\local\remote_erasure;
 use local_coursegen\ai_context;
@@ -354,6 +356,7 @@ class createaiactivity_action extends action {
             );
 
             set_coursemodule_visible($newcm->coursemodule, 1);
+            self::settle_late_erasure((int) $newcm->coursemodule, $requestid, $user);
             rebuild_course_cache($courseid, true);
 
             // A run that worked re-arms the notice of the teachers for the next refusal.
@@ -411,6 +414,34 @@ class createaiactivity_action extends action {
             }
         } finally {
             $lock->release();
+        }
+    }
+
+    /**
+     * Take the student out of an activity created after their data was erased.
+     *
+     * The generation takes minutes, and an erasure made meanwhile found no activity to clean. Its request
+     * is then recorded pending erasure (remote_erasure::attach_module()), which is what tells it. The
+     * restriction and the key are only emptied when the account is gone: while it exists the rule would
+     * just generate the activity again.
+     *
+     * @param int $cmid The generated module.
+     * @param int $requestid The row recorded for the request.
+     * @param \stdClass $user The account as it was when the generation started.
+     * @return void
+     */
+    private static function settle_late_erasure(int $cmid, int $requestid, \stdClass $user): void {
+        global $DB;
+
+        if (!$DB->get_field(remote_erasure::TABLE, 'erasurerequested', ['id' => $requestid])) {
+            return;
+        }
+        try {
+            generated_text_eraser::erase($cmid, [(int) $user->id], $user);
+        } finally {
+            if ($DB->record_exists('user', ['id' => $user->id, 'deleted' => 1])) {
+                owned_gate_eraser::erase($cmid, [(int) $user->id]);
+            }
         }
     }
 

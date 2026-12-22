@@ -319,6 +319,21 @@ class rule {
     }
 
     /**
+     * Delete the rule's conditions and actions.
+     *
+     * @return void
+     */
+    private function delete_components(): void {
+        foreach ($this->conditions as $condition) {
+            $condition->delete();
+        }
+
+        foreach ($this->actions as $action) {
+            $action->delete();
+        }
+    }
+
+    /**
      * Deletes a rule record from the 'local_coursedynamicrules_rule' table. and related conditions and actions with it.
      *
      * @return bool True on success, false on failure.
@@ -329,12 +344,17 @@ class rule {
 
         $record = $DB->get_record('local_coursedynamicrules_rule', ['id' => $this->id]);
 
-        foreach ($this->conditions as $condition) {
-            $condition->delete();
-        }
-
+        // Every module the actions rewrite is locked first: a busy one must leave the whole rule as it was,
+        // not a rule without its conditions.
+        $cmids = [];
         foreach ($this->actions as $action) {
-            $action->delete();
+            $cmids = array_merge($cmids, $action->gated_module_ids());
+        }
+        $done = \local_coursedynamicrules\local\availability_lock::run_all($cmids, function (): void {
+            $this->delete_components();
+        });
+        if (!$done) {
+            throw new \moodle_exception('availabilitybusy', 'local_coursedynamicrules');
         }
 
         $result = $DB->delete_records('local_coursedynamicrules_rule', ['id' => $this->id]);

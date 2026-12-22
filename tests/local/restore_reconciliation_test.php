@@ -173,20 +173,43 @@ final class restore_reconciliation_test extends \advanced_testcase {
     }
 
     /**
-     * A tree larger than the cap yields no positions, so no fingerprint of either version can match in it.
+     * A node of a tree of several thousand conditions is matched like any other.
      *
      * @return void
      */
-    public function test_a_tree_beyond_the_cap_matches_nothing(): void {
+    public function test_a_very_large_tree_is_matched(): void {
         $node = (object) ['type' => 'user', 'userids' => [5]];
         $children = [$node];
-        for ($i = 0; $i < gate_fingerprint::MAX_TREE_NODES; $i++) {
+        for ($i = 0; $i < 5000; $i++) {
             $children[] = (object) ['type' => 'completion', 'cm' => $i + 1, 'e' => 1];
         }
         $root = (object) ['op' => '&', 'c' => $children, 'showc' => array_fill(0, count($children), false)];
 
-        $this->assertSame([], gate_fingerprint::positions($root));
-        $this->assertSame([], gate_fingerprint::matching_nodes($root, 7, 7, gate_fingerprint::of(7, [5])));
+        $this->assertSame([$node], gate_fingerprint::matching_nodes($root, 7, 7, gate_fingerprint::of(7, [5])));
+    }
+
+    /**
+     * The gates of a module are matched together, each to the node at its own position.
+     *
+     * @return void
+     */
+    public function test_the_gates_of_a_module_are_matched_together(): void {
+        $children = [];
+        for ($i = 0; $i < 3; $i++) {
+            $children[] = (object) ['type' => 'user', 'userids' => [5]];
+        }
+        $root = (object) ['op' => '&', 'c' => $children];
+        $wanted = [];
+        foreach (gate_fingerprint::positions($root) as $located) {
+            $position = $located['path'] . $located['siblings'];
+            $wanted[] = [gate_fingerprint::of(7, [5]), gate_fingerprint::of_v2(7, [5], $position)];
+        }
+        $wanted[] = [gate_fingerprint::of(7, [5]), ''];
+        $wanted[] = [gate_fingerprint::of(7, [6]), ''];
+
+        $matched = gate_fingerprint::matching_nodes_of($root, 7, 7, $wanted);
+
+        $this->assertSame([[$children[0]], [$children[1]], [$children[2]], $children, []], $matched);
     }
 
     /**
