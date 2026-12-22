@@ -26,7 +26,7 @@ namespace local_coursedynamicrules\local;
  * /activity/init and sent through aiprovider_datacurso's course client, with the body
  * {"userid": <Moodle user id>, "service_id": <calling plugin>, "scope": "threads"|"user",
  * "thread_ids": [...], "client_request_ids": [...]}. The transport pseudonymises the user id and adds
- * site_id (never the site URL), so the service erases only this site's data of that student, and only for
+ * site_id (and no site URL, with a current provider), so the service erases only this site's data of that student, and only for
  * that service id: the activity instructions, the request configuration and the generated activity
  * kept for those requests. The service accepts at most 1000 thread ids and 1000 client request ids
  * per call; client_request_ids is optional and merged with thread_ids, and a "threads" request must

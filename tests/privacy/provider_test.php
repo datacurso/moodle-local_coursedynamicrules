@@ -56,6 +56,69 @@ final class provider_test extends \advanced_testcase {
     }
 
     /**
+     * CDR-PRIV-001-R2: the site URL and timezone are declared exactly when the installed provider sends them.
+     *
+     * @dataProvider omission_provider
+     * @param bool $omits Whether the provider leaves them out of this plugin's requests.
+     * @param string[] $expected The fields declared for the AI service.
+     * @return void
+     */
+    public function test_the_declaration_follows_what_the_installed_provider_sends(bool $omits, array $expected): void {
+        \local_coursedynamicrules\local\provider_dependency::set_identity_omission_for_testing($omits);
+
+        $fields = [];
+        foreach (provider::get_metadata(new collection('local_coursedynamicrules'))->get_collection() as $item) {
+            if ($item->get_name() === 'datacurso_ai') {
+                $fields = $item->get_privacy_fields();
+            }
+        }
+
+        $this->assertEqualsCanonicalizing($expected, array_keys($fields));
+        foreach (['en', 'es', 'de', 'fr', 'id', 'pt', 'ru'] as $lang) {
+            $string = [];
+            include(__DIR__ . '/../../lang/' . $lang . '/local_coursedynamicrules.php');
+            foreach ($fields as $field => $key) {
+                if (in_array($field, ['site_id', 'site_url', 'timezone'], true)) {
+                    $this->assertArrayHasKey($key, $string, "$lang: $key");
+                }
+            }
+        }
+    }
+
+    /**
+     * The two kinds of provider.
+     *
+     * @return array[]
+     */
+    public static function omission_provider(): array {
+        $always = ['client_request_id', 'instructions', 'lang', 'site_id', 'userid'];
+
+        return [
+            'current provider' => [true, $always],
+            'older provider' => [false, array_merge($always, ['site_url', 'timezone'])],
+        ];
+    }
+
+    /**
+     * The installed provider is recognised by the list of fields it leaves out for this plugin.
+     *
+     * @return void
+     */
+    public function test_the_installed_provider_is_recognised(): void {
+        $class = '\\aiprovider_datacurso\\httpclient\\datacurso_api_base';
+        if (!class_exists($class) || !(new \ReflectionClass($class))->hasConstant('OMITTED_IDENTITY_FIELDS')) {
+            $this->markTestSkipped('This aiprovider_datacurso release still sends site_url and timezone for every plugin.');
+        }
+
+        $this->assertTrue(\local_coursedynamicrules\local\provider_dependency::omits_identity_fields());
+    }
+
+    protected function tearDown(): void {
+        \local_coursedynamicrules\local\provider_dependency::set_identity_omission_for_testing(null);
+        parent::tearDown();
+    }
+
+    /**
      * CDR-PRIV-001-R2: the user identifier is declared as the pseudonym that leaves the site.
      *
      * The plugin writes the real id in its payload, but aiprovider_datacurso replaces it with a stable

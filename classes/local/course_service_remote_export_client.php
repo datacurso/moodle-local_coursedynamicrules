@@ -23,7 +23,7 @@ use aiprovider_datacurso\httpclient\ai_course_api;
  *
  * It sends POST /privacy/export through aiprovider_datacurso's course client, the same client and base
  * URL as /activity/init and /privacy/erase, so the transport pseudonymises the user id and adds
- * site_id (never the site URL). The contract is described in remote_export_client.
+ * site_id (and no site URL, with a current provider). The contract is described in remote_export_client.
  *
  * The service takes at most MAX_THREADS thread ids and MAX_THREADS client request ids per call, so
  * longer lists are sent in several calls (course_service_remote_erasure_client::slices()) and their

@@ -230,8 +230,8 @@ class provider implements
         // site_id is not set by this plugin: aiprovider_datacurso's shared transport adds it to every
         // POST body. It is declared here because it leaves the site in requests this plugin makes, and
         // the course service needs it for the request limit of each site and the scope of an erasure.
-        // The transport adds neither the site URL nor a time zone to this plugin's requests
-        // (CDR-PRIV-001-R2).
+        // A current transport adds neither the site URL nor a time zone to this plugin's requests
+        // (CDR-PRIV-001-R2); an older one adds both, so what is declared follows the installed provider.
         //
         // Course name and course URL are deliberately NOT separate entries. They reach the service
         // only inside `instructions` - the URL masked as a placeholder - so declaring them as fields
@@ -253,17 +253,18 @@ class provider implements
             'privacy:metadata:course_modules'
         );
 
-        $collection->add_external_location_link(
-            'datacurso_ai',
-            [
-                'client_request_id' => 'privacy:metadata:datacurso_ai:client_request_id',
-                'instructions' => 'privacy:metadata:datacurso_ai:instructions',
-                'lang' => 'privacy:metadata:datacurso_ai:lang',
-                'site_id' => 'privacy:metadata:datacurso_ai:site_id',
-                'userid' => 'privacy:metadata:datacurso_ai:userid',
-            ],
-            'privacy:metadata:datacurso_ai'
-        );
+        $sent = [
+            'client_request_id' => 'privacy:metadata:datacurso_ai:client_request_id',
+            'instructions' => 'privacy:metadata:datacurso_ai:instructions',
+            'lang' => 'privacy:metadata:datacurso_ai:lang',
+            'site_id' => 'privacy:metadata:datacurso_ai:site_id',
+            'userid' => 'privacy:metadata:datacurso_ai:userid',
+        ];
+        if (!\local_coursedynamicrules\local\provider_dependency::omits_identity_fields()) {
+            $sent['site_url'] = 'privacy:metadata:datacurso_ai:site_url';
+            $sent['timezone'] = 'privacy:metadata:datacurso_ai:timezone';
+        }
+        $collection->add_external_location_link('datacurso_ai', $sent, 'privacy:metadata:datacurso_ai');
 
         // CDR-PRIV-001-R2: the threads the course service keeps per student, recorded here so they can
         // be listed and their erasure requested, and what the service keeps for each of them.
