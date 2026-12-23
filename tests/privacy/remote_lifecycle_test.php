@@ -450,6 +450,44 @@ final class remote_lifecycle_test extends \core_privacy\tests\provider_testcase 
     }
 
     /**
+     * An account deleted while its activity is generated is not named by the activity created afterwards.
+     */
+    public function test_an_account_deleted_during_generation_is_not_named_by_the_activity(): void {
+        global $DB;
+        $this->require_ai_stack();
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student', ['firstname' => 'Baltasar']);
+        $actionid = $this->ai_action((int) $course->id);
+        $result = $this->page_result();
+        array_walk_recursive($result, static function (&$value, $key): void {
+            if ($key === 'name' || $key === 'text') {
+                $value = 'Hola, [STUDENT_FIRSTNAME]. ' . $value;
+            }
+        });
+        testable_createaiactivity_action::$client = $this->ai_client(
+            function (string $method, string $path) use ($student, $result): ?array {
+                if (strpos($path, '/activity/init') === 0) {
+                    return ['thread_id' => 'thread-late'];
+                }
+                delete_user($student);
+                return $result;
+            }
+        );
+        testable_createaiactivity_action::$streamevent = ['type' => 'completed'];
+
+        $this->execute_action($actionid, $course, $student);
+
+        $page = $DB->get_record('page', ['course' => $course->id], '*', MUST_EXIST);
+        $this->assertStringNotContainsString('Baltasar', $page->name . $page->intro . $page->content);
+        $this->assertStringContainsString('Student', $page->name . $page->content);
+        $cm = $DB->get_record('course_modules', ['course' => $course->id, 'instance' => $page->id], '*', MUST_EXIST);
+        $this->assertSame('', (string) $cm->idnumber);
+        $this->assertStringNotContainsString((string) $student->id, json_encode(json_decode($cm->availability)->c[0]->userids));
+    }
+
+    /**
      * A busy erasure lock alone never marks a live request for erasure: its row just gets the module.
      *
      * The lock may be held by an erasure of the student's other requests.
@@ -548,6 +586,52 @@ final class remote_lifecycle_test extends \core_privacy\tests\provider_testcase 
         $this->assertFalse(
             $DB->record_exists(remote_erasure::TABLE, ['userid' => $student->id]),
             'A request that never left the site is still recorded.'
+        );
+    }
+
+    /**
+     * Only the provider's refusal counted before sending is "not sent"; the service's own 429 is not.
+     *
+     * @return void
+     */
+    public function test_only_the_providers_local_limit_refusal_counts_as_not_sent(): void {
+        $class = '\\aiprovider_datacurso\\local\\request_limit_exceeded';
+        if (class_exists($class)) {
+            $this->assertTrue(remote_erasure::is_refused_before_sending(new $class(1893495600)));
+        }
+        $this->assertTrue(remote_erasure::is_refused_before_sending(
+            new \moodle_exception('providerdisabled', 'aiprovider_datacurso')
+        ));
+        // The same code raised after the service answered 429: the request left the site.
+        $this->assertFalse(remote_erasure::is_refused_before_sending(
+            new \moodle_exception('error_ratelimit_exceeded', 'aiprovider_datacurso', '', '1 Jan 2030, 10:00')
+        ));
+        $this->assertFalse(remote_erasure::is_refused_before_sending(new \RuntimeException('timeout')));
+    }
+
+    /**
+     * A 429 answered by the service keeps the request row, so its erasure can still be sent.
+     *
+     * @return void
+     */
+    public function test_a_service_429_keeps_the_row(): void {
+        global $DB;
+        $this->require_ai_stack();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $actionid = $this->ai_action((int) $course->id);
+
+        testable_createaiactivity_action::$client = $this->ai_client(function (string $method, string $path): ?array {
+            throw new \moodle_exception('error_ratelimit_exceeded', 'aiprovider_datacurso', '', '1 Jan 2030, 10:00');
+        });
+        ob_start();
+        $this->execute_action($actionid, $course, $student);
+        ob_end_clean();
+
+        $this->assertTrue(
+            $DB->record_exists(remote_erasure::TABLE, ['userid' => $student->id]),
+            'A request the service may have stored lost its erasure record.'
         );
     }
 

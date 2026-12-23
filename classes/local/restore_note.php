@@ -24,7 +24,8 @@ namespace local_coursedynamicrules\local;
  * plugin's. The restore log said so to the operator; these rows say it to the user, one per user the
  * restriction lists, so their privacy export names the activity (CDR-PRIV-002-R2). A row holds no
  * other user's id. The reconciliation removes the rows of a module it resolves, a privacy erasure
- * removes the user's rows, and deleting the module, the course or the account removes theirs.
+ * removes the user's rows - except the "toolarge" one it writes when it could not rewrite a tree -
+ * and deleting the module, the course or the account removes theirs.
  *
  * @package    local_coursedynamicrules
  * @copyright  2026 Industria Elearning <info@industriaelearning.com>
@@ -39,6 +40,9 @@ class restore_note {
 
     /** @var string A node was attributed by deduction, which the privacy provider does not trust. */
     public const REASON_INFERRED = 'inferred';
+
+    /** @var string A restriction an erasure could not rewrite, because its tree cannot be written back. */
+    public const REASON_TOOLARGE = 'toolarge';
 
     /**
      * Record that a restriction of a module lists these users and could not be attributed.
@@ -156,7 +160,9 @@ class restore_note {
      */
     public static function forget_user(int $userid): void {
         global $DB;
-        $DB->delete_records(self::TABLE, ['userid' => $userid]);
+        // An erasure still owed to a module keeps its row until it is made (pending_writes).
+        [$insql, $params] = $DB->get_in_or_equal([pending_writes::ERASE, pending_writes::REVOKE], SQL_PARAMS_NAMED, 'owed', false);
+        $DB->delete_records_select(self::TABLE, "userid = :userid AND reason $insql", $params + ['userid' => $userid]);
     }
 
     /**

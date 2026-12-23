@@ -477,4 +477,35 @@ final class payload_anonymizer_test extends \advanced_testcase {
         );
         $this->assertSame('Chapter 7: evaperez <eva.perez@example.com>', $restored);
     }
+
+    /**
+     * A name written as a template variable of the model's own is shown as the name, not as code.
+     *
+     * @dataProvider invented_variables_provider
+     * @param string $text What the model wrote.
+     * @param string $expected What the student reads.
+     */
+    public function test_a_template_variable_of_the_model_becomes_the_name(string $text, string $expected): void {
+        $replacements = [
+            '[STUDENT_NAME]' => 'Eva Paz',
+            '[STUDENT_FIRSTNAME]' => 'Eva',
+            '[STUDENT_LASTNAME]' => 'Paz',
+        ];
+
+        $this->assertSame($expected, payload_anonymizer::deanonymize_text($text, $replacements));
+    }
+
+    /**
+     * Texts the model writes instead of the placeholder it was given.
+     *
+     * @return array
+     */
+    public static function invented_variables_provider(): array {
+        return [
+            'first name' => ['Hola <strong>{{user.firstname}}</strong>', 'Hola <strong>Eva</strong>'],
+            'last name' => ['{{ student.last_name }}', 'Paz'],
+            'full name' => ['{{student_name}} y {{user.fullname}}', 'Eva Paz y Eva Paz'],
+            'any other variable stays' => ['{{product.name}} {{name}} {{#user}}', '{{product.name}} {{name}} {{#user}}'],
+        ];
+    }
 }

@@ -284,6 +284,18 @@ This action will request the Datacurso AI service to generate a personalised rei
 
 ![Create AI activity](__docs/images/local_cdr_createaiactivity.png)
 
+#### Students only and the AI request limit
+
+- The action is only run for **students**: a user who holds a student role in the course and no teaching role never counts for it, so teachers receive no reinforcement activity.
+- Each AI call is counted by the Datacurso AI provider **per student**, under the Smart Rules AI counter (default 200 a day; the site administrator can change it, or turn it off, in the provider settings).
+- When the limit is reached the call is **not sent**: no activity is created, no record is kept, and the action runs again on a later run of the rule. The teachers who manage the rule's course receive **one** notification, and receive another only after the rule has worked again.
+
+#### Data sent to the AI service
+
+The request carries the instructions, the language, the site identifier and a pseudonym of the student.
+
+Whether the site address (`site_url`) and the time zone are also sent **depends on the installed Datacurso AI provider**. A current provider leaves them out for this plugin. An older one still sends both, and then the privacy registry of the site declares them. Update the provider to stop sending them.
+
 ### Enable activity
 
 #### Description
@@ -304,6 +316,21 @@ Use this action to enable specific activities in the course for users who meet t
 
     ![Restriction by user](__docs/images/local_cdr_restriction-by-user.png)
 
+
+#### Concurrent changes to access restrictions
+
+The plugin changes the access restrictions of an activity one writer at a time (a lock per activity, waited for up to 30 seconds). When an activity is busy:
+
+- A privacy erasure, or the deletion of an account, replaces the student's name, email, username and ID number with a neutral word in the text of the AI activities generated for them; the activity is kept. A name changed after the activity was generated, files and the site logs are not covered.
+- A privacy erasure records what is pending, ends with an error (so the data protection officer is told it is not finished) and a background task completes it.
+- A grant of a rule, or the restriction added when a rule is activated, is recorded and written by the same background task.
+- Saving or deleting an action or a rule changes nothing and asks you to try again.
+
+#### Restored activities and the "all modules" setting
+
+User ids are not translated by Moodle on a restore, so ids from another site name nobody or somebody else. The plugin empties them from the restrictions it wrote (the restriction stays, closed) on course restores and on restores of single activities or merges into an existing course.
+
+**Site administration > Plugins > Local plugins > Smart Rules AI > Clean up user restrictions in all activities** (`cleanupallmodules`, off by default) extends the privacy erasure and export to every activity of the site, and the restore cleanup to courses without rules. **Warning:** when on, the plugin also removes users from user restrictions that teachers wrote by hand in courses where it has no rules, and an emptied restriction can leave the activity closed until a teacher edits it.
 
 ### Send notification
 

@@ -25,13 +25,13 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'local_coursedynamicrules';
-$plugin->release = '2.0.2';
-$plugin->version = 2026112002;
+$plugin->release = '2.0.3';
+$plugin->version = 2026121801;
 $plugin->requires = 2025041400; // Moodle 5.0.
 $plugin->maturity = MATURITY_STABLE;
 $plugin->supported = [500, 503];
 $plugin->dependencies = [
-    'aiprovider_datacurso' => 2026110900,
+    'aiprovider_datacurso' => 2026121801,
     'local_coursegen' => 2026102601,
     'availability_user' => 2024082101,
 ];
