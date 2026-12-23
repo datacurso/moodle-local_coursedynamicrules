@@ -253,11 +253,11 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
     }
 
     /**
-     * The users in a module context are the ones the plugin's own gate lists, and only those.
+     * The users in a module context of a course with rules are every user its restrictions name.
      *
      * @return void
      */
-    public function test_the_users_in_context_are_the_ones_the_plugins_gate_lists(): void {
+    public function test_the_users_in_context_are_the_ones_the_restrictions_name(): void {
         $this->resetAfterTest(true);
         $course = $this->getDataGenerator()->create_course();
         $granted = $this->getDataGenerator()->create_and_enrol($course, 'student');
@@ -273,9 +273,9 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
         provider::get_users_in_context($userlist);
 
         $this->assertEqualsCanonicalizing(
-            [(int) $granted->id, (int) $alsogranted->id],
+            [(int) $granted->id, (int) $alsogranted->id, (int) $teachersonly->id],
             array_map('intval', $userlist->get_userids()),
-            'Only the ids in the plugin\'s own node; the teacher\'s student is not the plugin\'s to report.'
+            'A student named by any restriction of the activity must be reachable by a privacy request.'
         );
     }
 
@@ -343,7 +343,7 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
     }
 
     /**
-     * Erasure takes the user's id out of the gate, keeps the gate, and leaves everyone else in it.
+     * Erasure takes the user's id out of every restriction, keeps the gate, and leaves everyone else in it.
      *
      * The three assertions are three different failures. Removing nothing is the bug this class
      * exists to fix. Removing the whole node opens the activity to the entire course, because an
@@ -375,15 +375,15 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
             'The requester leaves the gate; the other grantee keeps the access nobody asked to remove.'
         );
         $this->assertCount(1, $unmarked);
-        $this->assertEqualsCanonicalizing(
-            [(int) $requester->id, (int) $teachersonly->id],
+        $this->assertSame(
+            [(int) $teachersonly->id],
             $this->ids_of($unmarked[0]),
-            'The teacher\'s own restriction is not this plugin\'s to erase from.'
+            'The requester leaves the other restriction too, and nobody else does.'
         );
         $this->assertSame(
-            [(int) $requester->id],
+            [],
             $this->ids_of($this->user_nodes((int) $untouched->cmid)[1][0]),
-            'A module the plugin never gated is not touched at all.'
+            'Another activity of a course with rules still names the requester.'
         );
     }
 
@@ -462,7 +462,28 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
     }
 
     /**
-     * Erasing the whole context empties the gate and keeps it: the activity stays closed.
+     * A course with no rule of this plugin holds nothing of it: its restrictions are never read or written.
+     *
+     * @return void
+     */
+    public function test_a_course_without_rules_is_out_of_scope(): void {
+        $this->resetAfterTest(true);
+        $course = $this->getDataGenerator()->create_course();
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $module = $this->getDataGenerator()->create_module('page', ['course' => $course->id]);
+        $this->set_unmarked_user_restriction((int) $module->cmid, [(int) $student->id]);
+
+        $this->assertSame([], provider::get_contexts_for_userid((int) $student->id)->get_contextids());
+        $userlist = new userlist(\context_module::instance($module->cmid), 'local_coursedynamicrules');
+        provider::get_users_in_context($userlist);
+        $this->assertSame([], $userlist->get_userids());
+        provider::delete_data_for_all_users_in_context(\context_module::instance($module->cmid));
+
+        $this->assertSame([(int) $student->id], $this->ids_of($this->user_nodes((int) $module->cmid)[1][0]));
+    }
+
+    /**
+     * Erasing the whole context empties every restriction and keeps the gate: the activity stays closed.
      *
      * @return void
      */
@@ -481,11 +502,7 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
         [$marked, $unmarked] = $this->user_nodes((int) $module->cmid);
         $this->assertCount(1, $marked, 'The gate must still be there, holding nobody.');
         $this->assertSame([], $this->ids_of($marked[0]));
-        $this->assertSame(
-            [(int) $teachersstudent->id],
-            $this->ids_of($unmarked[0]),
-            'Erasing the context is still not a licence to rewrite another component\'s restriction.'
-        );
+        $this->assertSame([], $this->ids_of($unmarked[0]), 'A student is still named after erasing the context.');
     }
 
     /**
@@ -840,38 +857,16 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
     }
 
     /**
-     * The declared limit, as an executable fact: when core erases the stamp, the student vanishes.
+     * When core erases the stamp, the provider still reaches the student (CDR-PRIV-002-R2).
      *
-     * Every other test in this file pins a behaviour. This one pins a LIMITATION, on purpose, and it
-     * is the most important test here because it measures the root cause rather than one of its
-     * symptoms.
-     *
-     * The root cause is one sentence: this plugin records who owns a restriction by putting a
-     * property of its own inside {course_modules}.availability, a structure core owns and rebuilds
-     * from each condition's save() - and availability_user::save() emits {type, userids} and nothing
-     * else. Any property the plugin added is gone. That is not a bug in this provider; it is the
-     * condition the provider lives under, and it is why ownership can only ever be claimed and never
-     * assumed.
-     *
-     * The mechanism used below is the real one, not a simulation: shifting a course's dates is what
-     * a course reset does, and it makes core rewrite the whole tree. The same erasure happens when a
-     * teacher opens the activity's settings and saves.
-     *
-     * The two assertions together ARE the limitation, and neither is meaningful alone:
-     *
-     *   1. The student's id is STILL in the database. Nothing was cleaned.
-     *   2. The provider reports nothing. It cannot prove it wrote that restriction any more, and
-     *      guessing would mean rewriting a restriction some teacher may own.
-     *
-     * So an erasure request covering this module would report success and leave the id. That is
-     * declared in the class docblock and in CHANGES.md, and it is pinned here so it stops being
-     * rediscovered as a new finding each time somebody reviews this file. It closes the day the
-     * engine writes a condition type of its own, and not before: no amount of care inside this
-     * provider can recover a property core has already discarded.
+     * The plugin records who owns a restriction in a property of its own inside
+     * {course_modules}.availability, which core rebuilds from each condition's save():
+     * availability_user::save() emits {type, userids} and nothing else. Shifting a course's dates, as a
+     * course reset does, is enough. Authorship is lost then, so the privacy search must not depend on it.
      *
      * @return void
      */
-    public function test_when_core_erases_the_stamp_the_student_is_still_there_and_the_provider_cannot_see_them(): void {
+    public function test_when_core_erases_the_stamp_the_provider_still_reaches_the_student(): void {
         global $DB;
         $this->resetAfterTest(true);
         $this->setAdminUser();
@@ -915,10 +910,9 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
         );
 
         $this->assertSame(
-            [],
-            provider::get_contexts_for_userid((int) $student->id)->get_contextids(),
-            'And the provider can no longer prove it wrote this restriction, so it claims nothing - '
-                . 'which means an erasure request would report success and leave the id in place.'
+            [(int) \context_module::instance($module->cmid)->id],
+            array_map('intval', provider::get_contexts_for_userid((int) $student->id)->get_contextids()),
+            'Without the stamp an erasure request must still reach the restriction naming the student.'
         );
     }
 
@@ -1104,7 +1098,7 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
         $other = $this->getDataGenerator()->create_and_enrol($course, 'student');
         $actionid = generated_ai_activity::create_action((int) $course->id, 'AI reinforcement');
         $cmid = generated_ai_activity::create($this->getDataGenerator(), (int) $course->id, $actionid, (int) $student->id);
-        // A teacher's own restriction listing the student and somebody else stays theirs.
+        // A teacher's own restriction listing the student and somebody else is not reported as the plugin's.
         generated_ai_activity::add_teacher_restriction($cmid, [(int) $student->id, (int) $other->id]);
         generated_ai_activity::strip_markers($cmid);
         $contextid = (int) \context_module::instance($cmid)->id;
@@ -1118,7 +1112,10 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
 
         $userlist = new userlist(\context_module::instance($cmid), 'local_coursedynamicrules');
         provider::get_users_in_context($userlist);
-        $this->assertSame([(int) $student->id], array_map('intval', $userlist->get_userids()));
+        $this->assertEqualsCanonicalizing(
+            [(int) $student->id, (int) $other->id],
+            array_map('intval', $userlist->get_userids())
+        );
 
         $exported = $this->exported_ai_activity((int) $student->id, $cmid);
         $this->assertNotNull($exported, 'The AI activity exported nothing for the student it was generated for.');
@@ -1130,9 +1127,9 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
         [$ours, $teachers] = generated_ai_activity::user_nodes($cmid);
         $this->assertSame([], generated_ai_activity::ids_of($ours), 'The id stayed in the AI node after the erasure.');
         $this->assertSame(
-            [(int) $student->id, (int) $other->id],
+            [(int) $other->id],
             generated_ai_activity::ids_of($teachers),
-            'The erasure rewrote a teacher\'s own restriction.'
+            'The erasure must remove the student, and only the student, from the other restriction.'
         );
         $this->assertSame('', (string) $DB->get_field('course_modules', 'idnumber', ['id' => $cmid]));
     }
@@ -1171,13 +1168,13 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
     }
 
     /**
-     * CDR-PRIV-002: when the key proves the attribution but two unmarked nodes list exactly the
-     * student, the erasure edits nothing and reports it through the documented exception.
+     * CDR-PRIV-002-R2: when two unmarked nodes list exactly the student of the key, the erasure removes the
+     * id from both and clears the key, without raising.
      *
      * @covers \local_coursedynamicrules\local\owned_gate_eraser
      * @return void
      */
-    public function test_an_ambiguous_ai_activity_is_reported_not_guessed(): void {
+    public function test_an_ambiguous_ai_activity_is_erased_by_student_id(): void {
         global $DB;
         $this->resetAfterTest(true);
         $course = $this->getDataGenerator()->create_course();
@@ -1186,25 +1183,14 @@ final class data_provider_test extends \core_privacy\tests\provider_testcase {
         $cmid = generated_ai_activity::create($this->getDataGenerator(), (int) $course->id, $actionid, (int) $student->id);
         generated_ai_activity::add_teacher_restriction($cmid, [(int) $student->id]);
         generated_ai_activity::strip_markers($cmid);
-        $before = $DB->get_record('course_modules', ['id' => $cmid], 'availability, idnumber');
 
-        $this->assertContains(
-            (int) \context_module::instance($cmid)->id,
-            array_map('intval', provider::get_contexts_for_userid((int) $student->id)->get_contextids()),
-            'The key proves the module holds the student\'s data, so it must be reported.'
-        );
+        provider::delete_data_for_user($this->approve_all_for((int) $student->id));
 
-        $thrown = null;
-        try {
-            provider::delete_data_for_user($this->approve_all_for((int) $student->id));
-        } catch (\coding_exception $e) {
-            $thrown = $e;
+        $root = json_decode((string) $DB->get_field('course_modules', 'availability', ['id' => $cmid]));
+        foreach ($root->c as $node) {
+            $this->assertSame([], (array) ($node->userids ?? []), 'A restriction still names the erased student.');
         }
-
-        $this->assertNotNull($thrown, 'An ambiguous AI activity must be reported, not reported erased.');
-        $this->assertStringContainsString((string) $cmid, $thrown->getMessage() . ' ' . $thrown->debuginfo);
-        $after = $DB->get_record('course_modules', ['id' => $cmid], 'availability, idnumber');
-        $this->assertEquals($before, $after, 'An ambiguous AI activity was edited on a guess.');
+        $this->assertSame('', (string) $DB->get_field('course_modules', 'idnumber', ['id' => $cmid]));
     }
 
     /**
