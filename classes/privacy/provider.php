@@ -23,11 +23,16 @@ use core_privacy\local\request\contextlist;
 use core_privacy\local\request\userlist;
 use core_privacy\local\request\writer;
 use core_privacy\local\request\transform;
+use local_coursedynamicrules\local\limit_refusal;
+use local_coursedynamicrules\local\availability_lock;
+use local_coursedynamicrules\local\generated_text_eraser;
 use local_coursedynamicrules\local\owned_gate_eraser;
+use local_coursedynamicrules\local\pending_writes;
 use local_coursedynamicrules\local\provider_dependency;
 use local_coursedynamicrules\local\remote_erasure;
 use local_coursedynamicrules\local\remote_export_client;
 use local_coursedynamicrules\local\restore_note;
+use local_coursedynamicrules\local\user_restriction_eraser;
 
 /**
  * Privacy provider for local_coursedynamicrules.
@@ -46,20 +51,26 @@ use local_coursedynamicrules\local\restore_note;
  *
  * WHAT THIS CLASS CLAIMS, AND WHY IT CLAIMS EXACTLY THAT
  *
- * A node this plugin wrote is a user-type restriction stamped with an identity-bearing marker
- * (enableactivity_action::marker_prefix()). A node a teacher wrote through "Restrict access" is
- * byte-for-byte the same thing WITHOUT that marker. So the rule this class follows, in both
- * directions, is: claim the marked nodes, claim nothing else.
+ * The user's id, in every user restriction of the activities in scope, whoever wrote it
+ * (user_restriction_eraser, CDR-PRIV-002-R2): the person the id names is the one asking, so the answer
+ * does not depend on authorship. In scope are the activities of the courses that have rules of this
+ * plugin, those with a restore note and those holding one of its gates. No other user's id is exported
+ * or erased for that request.
  *
- * With one exception, and it rests on proof rather than on shape. An AI-generated activity carries
+ * Authorship still decides what the export says. A node this plugin wrote is a user-type restriction
+ * stamped with an identity-bearing marker (enableactivity_action::marker_prefix()); those are reported
+ * with their rules. A node without it is byte-for-byte what a teacher writes through "Restrict access"
+ * and is reported as naming the user, authorship not determined.
+ *
+ * One exception attributes an unmarked node, and it rests on proof rather than on shape. An AI-generated activity carries
  * its key in the ID number, which saving the module settings keeps and which nobody can forge
  * without the site identifier. When the key verifies against one of the course's AI actions and one
  * student, the module was generated for that student, and the single unmarked user node listing
  * exactly that student - the shape the action writes - is the action's node even after its marker
  * was lost. owned_gate_eraser holds both rules, and the user_deleted observer uses it too, so an
- * ordinary account deletion and a data-subject request clean the same nodes.
+ * ordinary account deletion cleans the plugin's own nodes as a data-subject request does.
  *
- * That rule is not conservatism for its own sake - it is what keeps the plugin from lying. Core
+ * The contextlist is what keeps the plugin from lying. Core
  * gives a provider no way to report a partial deletion: delete_data_for_user() returns nothing,
  * \core_privacy\manager discards what it is given, and tool_dataprivacy marks the request DELETED
  * and mails the data subject "your data was deleted" regardless (process_data_request_task.php:152,
@@ -67,25 +78,19 @@ use local_coursedynamicrules\local\restore_note;
  * IS the attestation. So it must contain only contexts this class can actually clean - and it must
  * then clean every one of them.
  *
- * One case breaks that, and it is reported rather than hidden. When an AI key verifies but TWO
- * unmarked nodes list exactly the student, nothing says which one the action wrote. The module is in
- * the contextlist, because the key itself is the student's data; the erasure edits nothing on it and
- * throws once the other contexts are done, so the DPO is mailed the module ids for a manual cleanup.
- * The data subject is still told the request completed - that is tool_dataprivacy's behaviour, and
- * the exception is the only channel there is.
+ * Trees are rewritten whatever their size. One case cannot be cleaned: a tree that cannot be encoded
+ * again is left as it is. It does not raise, so the other activities are still erased; a restore note
+ * with the reason "toolarge" records it, and the export shows it.
  *
- * The other direction is just as load-bearing. Claiming an unmarked node would mean erasing, inside
- * a request approved for THIS component, a restriction some teacher wrote for their own reasons -
- * and doing it in a way nobody can undo.
- *
- * ERASURE REMOVES THE ID AND KEEPS THE NODE
+ * ERASURE REMOVES THE ID AND KEEPS THE NODE WHEN THE NODE STILL DECIDES SOMETHING
  *
  * The availability tree is AND-combined: a node that disappears stops restricting anything. Delete
  * the node and the activity a rule had opened for one student opens for the entire course. Removing
  * the id is what the request asks for; removing the node is the opposite of it. The rewrite edits
  * the decoded JSON in place rather than going through \core_availability\tree::save(), because
  * save() re-serialises every sibling node from its own condition class and would drop the very
- * marker this class depends on.
+ * marker this class depends on. A node without the marker that is left naming nobody is removed only
+ * when that changes nobody's access (user_restriction_eraser::prune()).
  *
  * ONLY CONTEXT_MODULE IS ACTED ON
  *
@@ -95,75 +100,25 @@ use local_coursedynamicrules\local\restore_note;
  * separately and processed child-first (tool_dataprivacy\expired_contexts_manager, ORDER BY
  * ctx.path DESC).
  *
- * WHAT REMAINS UNCLAIMABLE, STATED RATHER THAN HIDDEN
+ * WHAT IS NOT ATTRIBUTED, AND WHAT STAYS OUT OF REACH
  *
- * Three kinds of id written by this plugin cannot be attributed to it, and this class does not
- * pretend otherwise:
+ * Core keeps no record of who wrote a restriction, and a saved module settings form or a restore can
+ * drop the marker (enableactivity_action::MARKER_KEY). Such a node, one adopted by a restore
+ * (MARKER_ADOPTED_KEY) and one a teacher wrote are exported and erased for the person named, and are
+ * not presented as the plugin's. Since CDR-PRIV-002-R1 the backup records a fingerprint of every gate
+ * (gate_fingerprint) so a restore can mark it again; restoring into another site, or without user
+ * data, empties the plugin's restrictions instead (CDR-PRIV-002-R2).
  *
- * 1. Nodes written by createaiactivity_action before it began marking them, on an activity that
- *    carries no key either. That action records the module it creates in no params and no table, so
- *    such a node is indistinguishable from a teacher's restriction. Activities generated since carry
- *    the marker and the key; one that is marked but unkeyed receives its key the next time its rule
- *    fires for that student.
- * 2. A node of an enable-activity action whose marker somebody destroyed by saving the module's
- *    settings form - ANY save of it, not only one that touches restrictions. For an AI-generated
- *    activity the key covers this case, unless the same save also changed or cleared the ID number,
- *    which the form allows. Measured on the reference site on
- *    2026-09-17: changing an activity's name and saving destroyed the marker, because the form
- *    writes the JSON the browser's availability editor rebuilt from its own model rather than
- *    the stored tree (documented at enableactivity_action::MARKER_KEY). This is the reason the
- *    unmarked set grows with ordinary use rather than staying an edge case: 12 of the 19 user
- *    restrictions on that site carried no marker that day.
- * 3. A marker a RESTORE stripped from an enable-activity node. Core re-encodes a module's whole
- *    tree through each condition's save() whenever any sibling changed, and availability_user::save()
- *    emits only {type, userids}. Since CDR-PRIV-002-R1 the backup records, for every node this plugin
- *    wrote, the module, the action and a fingerprint of the action and the ids the node lists
- *    (gate_fingerprint). The restore gives the marker back, as written rather than adopted, to the
- *    single node of the restored module that matches it - enable-activity and AI alike, on this site
- *    or another one - and rewrites an AI activity's key for the restored action on this site. Since
- *    CDR-PRIV-002-R2 the fingerprint (version 2) also covers the node's position in the tree and a
- *    summary of the conditions beside it, so a teacher's restriction listing exactly the same
- *    students no longer matches it. A backup carrying only version 1 (1.8.13, 1.8.14) still matches
- *    on the action and the ids, and two identical matching nodes are ambiguous: neither is marked,
- *    and the restore log says so. What follows applies to those, and to backups made before the
- *    fingerprint existed: an AI-generated activity is still re-marked from its key when it verifies,
- *    and an enable-activity node is only re-adopted. For a backup made before the fingerprint, an
- *    adhoc task then reconciles once (restore_reconciliation): a node is marked as written only when
- *    it is the one candidate of its module in the shape apply_availability() writes and exactly one
- *    restored action lists the module. Whatever stays ambiguous or deduced is recorded per user in
- *    local_coursedynamicrules_restnote (restore_note); that module context is in the user's
- *    contextlist, the export says the activity holds their id in a restriction that could not be
- *    attributed, without anyone else's id, and an erasure removes the note but, by design, not the
- *    id from a restriction this class cannot prove it wrote.
+ * Two limits remain, both outside this class. Core does not remap the user ids of availability_user on
+ * restore (availability_user\condition inherits update_after_restore() from
+ * core_availability\tree_node, which changes nothing), so a restriction a teacher wrote can name
+ * another person after a restore into another site; it is course content until the person it names
+ * asks. And an activity in a course with no rule of this plugin, no note and no gate is not searched:
+ * nothing there is this plugin's - unless the administrator turns on "all modules" (off by default),
+ * which makes a request search and clean every module of the site.
  *
- *    One case the reconciliation cannot get right, stated rather than hidden: with an active rule,
- *    when a teacher deleted the plugin's gate by hand and the restore deduced the teacher's own
- *    restriction - hidden when not met, directly under an AND root, listing only active students of
- *    the course - a backup made before 1.8.13 holds nothing that tells the two apart, and the
- *    reconciliation can attribute the teacher's restriction to the plugin. A restriction listing
- *    anyone else is never attributed. Trees of more than gate_fingerprint::MAX_TREE_NODES nodes get no
- *    fingerprint in the backup; their restore leaves the restriction deduced and noted, never claimed.
- *
- *    A re-adopted marker is not attributable either, and this class refuses it. The re-adoption
- *    claims the tree's single unmarked user node, which on a module the action still lists but whose
- *    own gate a teacher has since replaced is the TEACHER'S restriction: measured on this tree, a
- *    teacher's list of two students came back with one after an erasure approved for this component.
- *    The engine still needs that marker - apply_availability() matches on it alone, so an unmarked
- *    gate reads as no gate and a second, empty one gets appended, hiding the activity from everybody
- *    - so the re-adoption writes it and additionally records that it was deduced
- *    (enableactivity_action::MARKER_ADOPTED_KEY), and owned_user_nodes() skips anything carrying it.
- *    The engine may act on a deduction; nothing that attests to a regulator may. The cost is stated
- *    rather than hidden: a gate this plugin really did write, whose marker a restore stripped, is no
- *    longer exported or erased. Nodes re-adopted by releases 1.8.4 and 1.8.5, which recorded no such
- *    flag, are indistinguishable from written ones and remain claimable.
- *
- * None of the three can be closed by a better provider: the adopted enable-activity node, in
- * particular, stays outside the export and the erasure, although an ordinary account deletion still
- * clears it through the user_deleted observer. All three close the same way: by owning a
- * condition type of our own, so that ownership is structural instead of a property some other
- * component is free to drop. That is what the availability_coursedynamicrules plugin does. Until it
- * lands they are recorded here and in CHANGES.md, because a gap a reader can see is a different
- * thing from one the registry now hides behind a compliance tick.
+ * An account deletion without a request (the user_deleted observer) clears the plugin's own gates only;
+ * a data request for the deleted user still reaches the rest.
  *
  * WHAT THE COURSE SERVICE KEEPS, AND HOW IT IS REACHED (CDR-PRIV-001-R2)
  *
@@ -258,6 +213,12 @@ class provider implements
     \core_privacy\local\metadata\provider,
     \core_privacy\local\request\core_userlist_provider,
     \core_privacy\local\request\plugin\provider {
+    /** @var bool Whether an erasure of the current call found a module busy. */
+    private static $pending = false;
+
+    /** @var \moodle_exception|null The first text of the current call that could not be written. */
+    private static $textfailure = null;
+
     /**
      * Describe the personal data leaving Moodle for external processing.
      *
@@ -276,10 +237,11 @@ class provider implements
         // issued), approval_status (always 'accept') and instruction (always empty). That is this
         // plugin's own classification, pinned in the same test; it is not a legal one.
         //
-        // site_id, timezone and site_url are not set by this plugin at all: aiprovider_datacurso's
-        // shared transport adds them to every POST body (datacurso_api_base::send_request()). They
-        // are declared here anyway, because they leave the site in requests this plugin makes, and
-        // their strings say who adds them. That plugin declares them as its own location as well.
+        // site_id is not set by this plugin: aiprovider_datacurso's shared transport adds it to every
+        // POST body. It is declared here because it leaves the site in requests this plugin makes, and
+        // the course service needs it for the request limit of each site and the scope of an erasure.
+        // A current transport adds neither the site URL nor a time zone to this plugin's requests
+        // (CDR-PRIV-001-R2); an older one adds both, so what is declared follows the installed provider.
         //
         // Course name and course URL are deliberately NOT separate entries. They reach the service
         // only inside `instructions` - the URL masked as a placeholder - so declaring them as fields
@@ -301,19 +263,18 @@ class provider implements
             'privacy:metadata:course_modules'
         );
 
-        $collection->add_external_location_link(
-            'datacurso_ai',
-            [
-                'client_request_id' => 'privacy:metadata:datacurso_ai:client_request_id',
-                'instructions' => 'privacy:metadata:datacurso_ai:instructions',
-                'lang' => 'privacy:metadata:datacurso_ai:lang',
-                'site_id' => 'privacy:metadata:datacurso_ai:site_id',
-                'site_url' => 'privacy:metadata:datacurso_ai:site_url',
-                'timezone' => 'privacy:metadata:datacurso_ai:timezone',
-                'userid' => 'privacy:metadata:datacurso_ai:userid',
-            ],
-            'privacy:metadata:datacurso_ai'
-        );
+        $sent = [
+            'client_request_id' => 'privacy:metadata:datacurso_ai:client_request_id',
+            'instructions' => 'privacy:metadata:datacurso_ai:instructions',
+            'lang' => 'privacy:metadata:datacurso_ai:lang',
+            'site_id' => 'privacy:metadata:datacurso_ai:site_id',
+            'userid' => 'privacy:metadata:datacurso_ai:userid',
+        ];
+        if (!\local_coursedynamicrules\local\provider_dependency::omits_identity_fields()) {
+            $sent['site_url'] = 'privacy:metadata:datacurso_ai:site_url';
+            $sent['timezone'] = 'privacy:metadata:datacurso_ai:timezone';
+        }
+        $collection->add_external_location_link('datacurso_ai', $sent, 'privacy:metadata:datacurso_ai');
 
         // CDR-PRIV-001-R2: the threads the course service keeps per student, recorded here so they can
         // be listed and their erasure requested, and what the service keeps for each of them.
@@ -347,6 +308,16 @@ class provider implements
             ],
             'privacy:metadata:local_coursedynamicrules_restnote'
         );
+        // The moment a student may try an AI action again after the request limit refused it. The name
+        // carries the rule and the student; the value is that moment, and it is kept for one day at most.
+        $collection->add_database_table(
+            'config_plugins',
+            [
+                'name' => 'privacy:metadata:config_plugins:name',
+                'value' => 'privacy:metadata:config_plugins:value',
+            ],
+            'privacy:metadata:config_plugins'
+        );
         $collection->add_external_location_link(
             'datacurso_course_service',
             [
@@ -362,12 +333,11 @@ class provider implements
     }
 
     /**
-     * The module contexts whose gate - a node this plugin owns - lists the user, or whose ID number
-     * is the user's AI activity key.
+     * The module contexts in scope whose restrictions name the user, or whose ID number is the user's AI
+     * activity key.
      *
-     * The search is owned_gate_eraser::modules_holding(), which the user_deleted observer shares: it
-     * narrows on the marker and decides on the decoded tree, and finds AI activities through their
-     * key so a lost marker does not hide them.
+     * user_restriction_eraser::modules_naming() finds any user restriction naming them;
+     * owned_gate_eraser::modules_holding() adds the AI activities found through their key.
      *
      * Always returns a contextlist for a user who has already been deleted and has no context of
      * their own, rather than failing on the way to one - core asserts exactly that
@@ -406,10 +376,17 @@ class provider implements
             ['userlevel' => CONTEXT_USER, 'userid' => $userid, 'requestuserid' => $userid]
         );
 
-        // The modules whose restriction a restore could not attribute, noted for the user (CDR-PRIV-002-R2).
+        if (limit_refusal::has_retry_of($userid)) {
+            $contextlist->add_user_context($userid);
+        }
+
+        // Every module in scope that names the user, whoever wrote the restriction, the AI activities keyed
+        // for them and the noted ones (CDR-PRIV-002-R2).
         $cmids = array_values(array_unique(array_merge(
             owned_gate_eraser::modules_holding($userid),
-            restore_note::modules_of($userid)
+            user_restriction_eraser::modules_naming($userid),
+            restore_note::modules_of($userid),
+            generated_text_eraser::modules_generated_for($userid)
         )));
         if ($cmids === []) {
             return $contextlist;
@@ -426,7 +403,7 @@ class provider implements
     }
 
     /**
-     * The users this plugin's own gates on a module list, and the student its AI key names.
+     * The users the restrictions of a module in scope name, the student its AI key names and the noted ones.
      *
      * An HMAC key cannot be read back into a user id, so the ids the module's user nodes list are the
      * candidates, and the key decides which one it belongs to.
@@ -445,8 +422,9 @@ class provider implements
             return;
         }
         if ((int) $context->contextlevel === CONTEXT_USER) {
-            if (remote_erasure::orphaned_requests_of((int) $context->instanceid) !== []) {
-                $userlist->add_user((int) $context->instanceid);
+            $owner = (int) $context->instanceid;
+            if (remote_erasure::orphaned_requests_of($owner) !== [] || limit_refusal::has_retry_of($owner)) {
+                $userlist->add_user($owner);
             }
             return;
         }
@@ -456,6 +434,7 @@ class provider implements
 
         $userids = array_values(array_unique(array_merge(
             owned_gate_eraser::users_in_module((int) $context->instanceid),
+            user_restriction_eraser::users_in_module((int) $context->instanceid),
             restore_note::users_in_module((int) $context->instanceid)
         )));
         if ($userids !== []) {
@@ -528,6 +507,7 @@ class provider implements
             }
             self::export_restore_notes($context, $userid);
             $holdings = owned_gate_eraser::holdings((int) $context->instanceid, $userid);
+            self::export_named_restrictions($context, $userid, count($holdings['actionids'] ?? []));
             if ($holdings === null) {
                 continue;
             }
@@ -563,12 +543,13 @@ class provider implements
     }
 
     /**
-     * Remove the user's id from this plugin's gates in every approved module context.
+     * Remove the user's id from the restrictions of every approved module context.
      *
      * @param approved_contextlist $contextlist The approved contexts to erase from.
      * @return void
      */
     public static function delete_data_for_user(approved_contextlist $contextlist): void {
+        self::$pending = false;
         $userid = (int) $contextlist->get_user()->id;
 
         // One invalidation per COURSE that changed, however many of its activities did. Each one
@@ -584,29 +565,24 @@ class provider implements
         // students are actually evaluated against, still lets them in: the exact failure the
         // per-write invalidation existed to prevent, reintroduced by batching it.
         $courseids = [];
-        $ambiguous = [];
         $requestcourseids = [];
         try {
             foreach ($contextlist->get_contexts() as $context) {
                 if ((int) $context->contextlevel === CONTEXT_COURSE) {
                     $requestcourseids[] = (int) $context->instanceid;
+                    limit_refusal::forget_user($userid, (int) $context->instanceid);
                     continue;
                 }
                 if ((int) $context->contextlevel === CONTEXT_USER) {
                     if ((int) $context->instanceid === $userid) {
                         $requestcourseids = array_merge($requestcourseids, self::orphaned_courses_of($userid));
+                        limit_refusal::forget_user($userid);
                     }
                     continue;
                 }
-                if ((int) $context->contextlevel === CONTEXT_MODULE) {
-                    restore_note::forget_users_in_module((int) $context->instanceid, [$userid]);
-                }
-                $result = self::erase_in($context, [$userid]);
-                if ($result['courseid'] !== null) {
-                    $courseids[$result['courseid']] = $result['courseid'];
-                }
-                if ($result['ambiguous']) {
-                    $ambiguous[] = (int) $context->instanceid;
+                $courseid = self::erase_in($context, [$userid]);
+                if ($courseid !== null) {
+                    $courseids[$courseid] = $courseid;
                 }
             }
         } finally {
@@ -617,20 +593,22 @@ class provider implements
         // Every approved course is stamped before anything is sent, so a request covering all of the
         // user's courses goes out as one user-wide erasure instead of one per course.
         self::erase_remote_requests($userid, $requestcourseids);
-        self::report_ambiguous($ambiguous);
+        self::raise_if_pending();
     }
 
     /**
-     * Remove each listed user's id from this plugin's gates in the one approved module context.
+     * Remove each listed user's id from the restrictions of the one approved module context.
      *
      * @param approved_userlist $userlist The approved users and their context.
      * @return void
      */
     public static function delete_data_for_users(approved_userlist $userlist): void {
+        self::$pending = false;
         $context = $userlist->get_context();
         if ((int) $context->contextlevel === CONTEXT_COURSE) {
             foreach ($userlist->get_userids() as $userid) {
                 self::erase_remote_requests((int) $userid, [(int) $context->instanceid]);
+                limit_refusal::forget_user((int) $userid, (int) $context->instanceid);
             }
             return;
         }
@@ -638,23 +616,21 @@ class provider implements
             $userid = (int) $context->instanceid;
             if (in_array($userid, array_map('intval', $userlist->get_userids()), true)) {
                 self::erase_remote_requests($userid, self::orphaned_courses_of($userid));
+                limit_refusal::forget_user($userid);
             }
             return;
         }
-        if ((int) $context->contextlevel === CONTEXT_MODULE) {
-            restore_note::forget_users_in_module((int) $context->instanceid, array_map('intval', $userlist->get_userids()));
+        $courseid = self::erase_in($context, array_map('intval', $userlist->get_userids()));
+        if ($courseid !== null) {
+            rebuild_course_cache($courseid, true);
         }
-        $result = self::erase_in($userlist->get_context(), array_map('intval', $userlist->get_userids()));
-        if ($result['courseid'] !== null) {
-            rebuild_course_cache($result['courseid'], true);
-        }
-        self::report_ambiguous($result['ambiguous'] ? [(int) $userlist->get_context()->instanceid] : []);
+        self::raise_if_pending();
     }
 
     /**
-     * Empty this plugin's gates in the module context, keeping the nodes themselves.
+     * Remove every user id from the restrictions of the module context, when it is in scope.
      *
-     * The nodes are kept because deleting one removes a restriction, and an activity with one fewer
+     * The plugin's own nodes are kept because deleting one removes a restriction, and an activity with one fewer
      * restriction is open to more people. Keeping it is NOT the same as the activity staying closed,
      * which an earlier version of this line claimed: where the node sits under a negating group it
      * lists the people kept OUT, so emptying it admits exactly them. Measured, not reasoned. That
@@ -665,31 +641,31 @@ class provider implements
      * @return void
      */
     public static function delete_data_for_all_users_in_context(\context $context): void {
+        self::$pending = false;
         if ((int) $context->contextlevel === CONTEXT_COURSE) {
             foreach (remote_erasure::users_in_course((int) $context->instanceid) as $userid) {
                 self::erase_remote_requests($userid, [(int) $context->instanceid]);
             }
+            limit_refusal::forget_course((int) $context->instanceid);
             return;
         }
         if ((int) $context->contextlevel === CONTEXT_USER) {
             $userid = (int) $context->instanceid;
             self::erase_remote_requests($userid, self::orphaned_courses_of($userid));
+            limit_refusal::forget_user($userid);
             return;
         }
-        if ((int) $context->contextlevel === CONTEXT_MODULE) {
-            restore_note::forget_users_in_module((int) $context->instanceid, null);
+        $courseid = self::erase_in($context, null);
+        if ($courseid !== null) {
+            rebuild_course_cache($courseid, true);
         }
-        $result = self::erase_in($context, null);
-        if ($result['courseid'] !== null) {
-            rebuild_course_cache($result['courseid'], true);
-        }
-        self::report_ambiguous($result['ambiguous'] ? [(int) $context->instanceid] : []);
+        self::raise_if_pending();
     }
 
     /**
      * Export the notes of the restrictions a restore could not attribute, on one module.
      *
-     * Each note says why (ambiguous or deduced) and when; it names no other user (CDR-PRIV-002-R2).
+     * Each note says why (ambiguous, deduced or not rewritable) and when; it names no other user (CDR-PRIV-002-R2).
      *
      * @param \context $context The module context.
      * @param int $userid The user.
@@ -697,17 +673,25 @@ class provider implements
      */
     private static function export_restore_notes(\context $context, int $userid): void {
         $notes = [];
+        $pending = [];
         foreach (restore_note::of_user_in_module($userid, (int) $context->instanceid) as $row) {
-            $inferred = $row->reason === restore_note::REASON_INFERRED;
+            if (in_array($row->reason, [pending_writes::ERASE, pending_writes::REVOKE, pending_writes::GRANT], true)) {
+                $pending[] = (object) [
+                    'reason' => $row->reason,
+                    'explained' => get_string('privacy:export:pending:' . $row->reason, 'local_coursedynamicrules'),
+                    'timecreated' => transform::datetime((int) $row->timecreated),
+                ];
+                continue;
+            }
+            $known = [restore_note::REASON_INFERRED, restore_note::REASON_TOOLARGE];
+            $reason = in_array($row->reason, $known, true) ? $row->reason : restore_note::REASON_AMBIGUOUS;
             $notes[] = (object) [
-                'reason' => $inferred ? restore_note::REASON_INFERRED : restore_note::REASON_AMBIGUOUS,
-                'explained' => get_string(
-                    $inferred ? 'privacy:export:restorenote:inferred' : 'privacy:export:restorenote:ambiguous',
-                    'local_coursedynamicrules'
-                ),
+                'reason' => $reason,
+                'explained' => get_string('privacy:export:restorenote:' . $reason, 'local_coursedynamicrules'),
                 'timecreated' => transform::datetime((int) $row->timecreated),
             ];
         }
+        self::export_pending_writes($context, $pending);
         if ($notes === []) {
             return;
         }
@@ -725,46 +709,154 @@ class provider implements
     }
 
     /**
-     * Erase the given users (or everyone) from this plugin's gates in a module context.
+     * Export the changes to a module's restrictions still waiting to be made for the user.
      *
-     * Only CONTEXT_MODULE is acted on; see the class docblock. The erasure itself is
-     * owned_gate_eraser::erase(), which the user_deleted observer shares.
-     *
-     * @param \context $context The context to erase.
-     * @param int[]|null $userids The ids to remove, or null to remove every id.
-     * @return array ['courseid' => int|null, 'ambiguous' => bool], as owned_gate_eraser::erase().
+     * @param \context $context The module context.
+     * @param \stdClass[] $pending The changes.
+     * @return void
      */
-    private static function erase_in(\context $context, ?array $userids): array {
-        if ((int) $context->contextlevel !== CONTEXT_MODULE) {
-            return ['courseid' => null, 'ambiguous' => false];
+    private static function export_pending_writes(\context $context, array $pending): void {
+        if ($pending === []) {
+            return;
         }
-
-        return owned_gate_eraser::erase((int) $context->instanceid, $userids);
+        // Long translations of the folder name are shortened with filelib.php functions (export_restore_notes()).
+        global $CFG;
+        require_once($CFG->libdir . '/filelib.php');
+        writer::with_context($context)->export_data(
+            [get_string('privacy:export:pending', 'local_coursedynamicrules')],
+            (object) ['changes' => $pending]
+        );
     }
 
     /**
-     * Report the AI activities an erasure left alone because the node to edit was ambiguous.
+     * Export how many restrictions naming the user on a module are not attributed to the plugin.
      *
-     * The key proves the module was generated for the user, so the context is in the contextlist;
-     * but two unmarked nodes list exactly that user and nothing says which one the action wrote.
-     * Guessing could rewrite a teacher's restriction, so nothing on the module was edited. Raising is
-     * the only channel core offers: the exception is caught per component and mailed to the data
-     * protection officers (tool_dataprivacy\manager_observer). It is raised after every other context
-     * was erased and its course invalidated, so one ambiguous module does not block the rest.
-     *
-     * @param int[] $cmids The modules left alone.
+     * @param \context $context The module context.
+     * @param int $userid The user.
+     * @param int $attributed How many of the restrictions naming them are exported as the plugin's.
      * @return void
-     * @throws \coding_exception When there is at least one.
      */
-    private static function report_ambiguous(array $cmids): void {
-        if ($cmids === []) {
+    private static function export_named_restrictions(\context $context, int $userid, int $attributed): void {
+        $count = user_restriction_eraser::count_naming((int) $context->instanceid, $userid) - $attributed;
+        if ($count <= 0) {
             return;
         }
-        throw new \coding_exception(
-            'local_coursedynamicrules: ambiguous AI activity restriction left unedited, manual cleanup required',
-            'course module(s) ' . implode(', ', $cmids) . ': more than one unmarked user restriction lists exactly '
-                . 'the user the activity key names'
+        // Long translations of the folder name are shortened with filelib.php functions (export_restore_notes()).
+        global $CFG;
+        require_once($CFG->libdir . '/filelib.php');
+        writer::with_context($context)->export_data(
+            [get_string('privacy:export:namedrestriction', 'local_coursedynamicrules')],
+            (object) [
+                'restrictions' => $count,
+                'whatthismeans' => get_string('privacy:export:namedrestrictionexplained', 'local_coursedynamicrules', $count),
+            ]
         );
+    }
+
+    /**
+     * Erase the given users (or everyone) from the restrictions of a module context.
+     *
+     * Only CONTEXT_MODULE is acted on; see the class docblock. Every user restriction naming them is
+     * rewritten first (user_restriction_eraser), then owned_gate_eraser clears what is left of the
+     * plugin's own: the AI activity key. A tree that cannot be written back is noted, never raised, so
+     * the other modules are still erased.
+     *
+     * @param \context $context The context to erase.
+     * @param int[]|null $userids The ids to remove, or null to remove every id.
+     * @return int|null The course whose cache must be rebuilt, or null when nothing changed.
+     */
+    private static function erase_in(\context $context, ?array $userids): ?int {
+        if ((int) $context->contextlevel !== CONTEXT_MODULE) {
+            return null;
+        }
+        $cmid = (int) $context->instanceid;
+        // First, and outside the lock: the key and the restriction erased below are what proves the activity
+        // was generated for the person, and its text is not part of its restrictions.
+        $textcourseid = null;
+        try {
+            $textcourseid = generated_text_eraser::erase($cmid, $userids ?? self::users_of_module($cmid));
+        } catch (\moodle_exception $e) {
+            // Raised at the end of the request, once everything else is erased.
+            self::$textfailure = self::$textfailure ?? $e;
+        }
+        $courseid = null;
+        $done = availability_lock::run($cmid, static function () use ($cmid, $userids, &$courseid): void {
+            $courseid = self::erase_module($cmid, $userids);
+        });
+        if ($done) {
+            return $courseid ?? $textcourseid;
+        }
+        if ($textcourseid !== null) {
+            rebuild_course_cache($textcourseid, true);
+        }
+        // Not made: recorded, so it is made later, and the caller must not report it done.
+        pending_writes::record($cmid, $userids ?? self::users_of_module($cmid), pending_writes::ERASE);
+        mtrace('local_coursedynamicrules: course module ' . $cmid . ' is busy; its erasure is pending.');
+        self::$pending = true;
+
+        return null;
+    }
+
+    /**
+     * Every user the restrictions of a module name, the plugin's AI activity key included.
+     *
+     * @param int $cmid The course module.
+     * @return int[]
+     */
+    private static function users_of_module(int $cmid): array {
+        return array_values(array_unique(array_merge(
+            user_restriction_eraser::users_in_module($cmid),
+            owned_gate_eraser::users_in_module($cmid),
+            generated_text_eraser::users_of_module($cmid)
+        )));
+    }
+
+    /**
+     * Fail the request when a module it covers could not be erased yet.
+     *
+     * Core marks the request completed whatever a provider does; raising is the channel that tells the
+     * data protection officer that it was not, and the erasure itself stays recorded.
+     *
+     * @return void
+     */
+    private static function raise_if_pending(): void {
+        $textfailure = self::$textfailure;
+        self::$textfailure = null;
+        if (!self::$pending) {
+            if ($textfailure !== null) {
+                throw $textfailure;
+            }
+            return;
+        }
+        self::$pending = false;
+        throw new \moodle_exception('erasurepending', 'local_coursedynamicrules');
+    }
+
+    /**
+     * The body of erase_in(), run while holding the lock of the module.
+     *
+     * @param int $cmid The course module.
+     * @param int[]|null $userids The ids to remove, or null to remove every id.
+     * @return int|null The course whose cache must be rebuilt, or null when nothing changed.
+     */
+    private static function erase_module(int $cmid, ?array $userids): ?int {
+        // Listed BEFORE anything is edited: the AI activity key is derived from a student id, and once the
+        // restrictions are emptied nothing is left to verify it against.
+        $ids = $userids ?? self::users_of_module($cmid);
+        $named = user_restriction_eraser::erase($cmid, $ids);
+        $owned = owned_gate_eraser::erase($cmid, $ids);
+        restore_note::forget_users_in_module($cmid, $userids);
+        if ($named['skipped'] !== []) {
+            // The request completes, so whoever reads the task log is told what stayed. No user id is printed.
+            mtrace('local_coursedynamicrules: the restrictions of course module ' . $cmid . ' were not rewritten (tree not '
+                . 'encodable); remove the erased users by hand.');
+        }
+        // Erasing everybody must not write user ids again.
+        if ($userids !== null) {
+            restore_note::record($named['course'], $cmid, null, $named['skipped'], restore_note::REASON_TOOLARGE);
+        }
+
+        return $named['courseid'] ?? $owned['courseid'];
     }
 
     /**

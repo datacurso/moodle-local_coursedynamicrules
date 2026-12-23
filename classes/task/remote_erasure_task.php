@@ -50,6 +50,10 @@ class remote_erasure_task extends \core\task\scheduled_task {
 
     #[\Override]
     public function execute() {
+        // Restriction writes that found their module busy, in case core gave up retrying their task.
+        if (\local_coursedynamicrules\local\pending_writes::any()) {
+            pending_availability_task::queue();
+        }
         $sent = 0;
         $confirmed = 0;
         foreach (remote_erasure::users_pending() as $userid) {

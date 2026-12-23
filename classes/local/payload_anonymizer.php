@@ -119,6 +119,81 @@ class payload_anonymizer {
     }
 
     /**
+     * Replace the details of a student in a text that stays on this site with a neutral word.
+     *
+     * The values are the ones the action restores in an activity (build_replacements()), looked for as
+     * whole words and also as HTML writes them. A username or an ID number is only replaced when it cannot
+     * be an ordinary word or number: at least five characters, with a digit, a dot, a hyphen, an
+     * underscore or an at sign, and not a number alone shorter than six digits.
+     *
+     * @param string $text The text.
+     * @param \stdClass $user The account.
+     * @return string The text without them, unchanged when it names nobody.
+     */
+    public static function neutralise(string $text, \stdClass $user): string {
+        $values = self::build_replacements($user, null);
+        foreach ([self::USERNAME, self::IDNUMBER] as $placeholder) {
+            if (isset($values[$placeholder]) && !self::is_distinctive($values[$placeholder])) {
+                unset($values[$placeholder]);
+            }
+        }
+        $first = trim((string) ($user->firstname ?? ''));
+        $last = trim((string) ($user->lastname ?? ''));
+        if ($first !== '' && $last !== '') {
+            // The site may show names in either order, and its setting may have changed since.
+            $values['[NAME_FIRST_LAST]'] = $first . ' ' . $last;
+            $values['[NAME_LAST_FIRST]'] = $last . ' ' . $first;
+        }
+
+        $needles = [];
+        foreach ($values as $placeholder => $value) {
+            $value = self::valid_utf8($value);
+            if (\core_text::strlen($value) < 2) {
+                continue;
+            }
+            $needles[$placeholder] = $value;
+            $needles[$placeholder . '[S]'] = s($value);
+            $needles[$placeholder . '[E]'] = htmlentities($value, ENT_QUOTES | ENT_HTML401, 'UTF-8');
+        }
+        // Emails and usernames are matched in any letter case, so their placeholder must stay itself.
+        $needles = array_unique($needles);
+        if ($needles === [] || !mb_check_encoding($text, 'UTF-8')) {
+            return $text;
+        }
+        $marked = self::replace_whole_words($needles, $text);
+        if ($marked === $text) {
+            return $text;
+        }
+        $language = (string) ($user->lang ?? '');
+        $neutral = get_string_manager()->get_string(
+            'erasedstudent',
+            'local_coursedynamicrules',
+            null,
+            $language !== '' ? $language : null
+        );
+
+        // The placeholder of a variant starts with the one of its value, so the longest goes first.
+        $placeholders = array_keys($needles);
+        usort($placeholders, fn(string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        return str_replace($placeholders, $neutral, $marked);
+    }
+
+    /**
+     * Whether a username or ID number cannot be mistaken for an ordinary word or number.
+     *
+     * @param string $value The value.
+     * @return bool
+     */
+    private static function is_distinctive(string $value): bool {
+        if (\core_text::strlen($value) < 5 || !preg_match('/[\d._@\-]/', $value)) {
+            return false;
+        }
+
+        return !preg_match('/^\d{1,5}$/', $value);
+    }
+
+    /**
      * Replace every standalone occurrence of each value with its placeholder, in one pass.
      *
      * A match must not be glued to another letter or digit on either side (Unicode-aware), so
@@ -298,7 +373,19 @@ class payload_anonymizer {
             return $text;
         }
 
-        return str_replace(array_keys($replacements), array_values($replacements), $text);
+        // The model sometimes writes the name as a template variable of its own ("{{user.firstname}}").
+        $written = preg_replace_callback(
+            '/\{\{\s*(?:user|student)[._](first_?name|last_?name|full_?name|name)\s*\}\}/i',
+            static function (array $match) use ($replacements): string {
+                $field = str_replace('_', '', strtolower($match[1]));
+                $placeholder = ['firstname' => '[STUDENT_FIRSTNAME]', 'lastname' => '[STUDENT_LASTNAME]'][$field]
+                    ?? '[STUDENT_NAME]';
+                return $replacements[$placeholder] ?? $match[0];
+            },
+            $text
+        );
+
+        return str_replace(array_keys($replacements), array_values($replacements), $written ?? $text);
     }
 
     /**

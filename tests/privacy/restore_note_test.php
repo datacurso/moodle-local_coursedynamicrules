@@ -168,7 +168,7 @@ final class restore_note_test extends \core_privacy\tests\provider_testcase {
     /**
      * After the reconciliation, the attributed restriction is exported and erased like any gate.
      *
-     * The teacher's ambiguous restriction is never touched: it keeps the student's id, as documented.
+     * A restriction nobody could attribute loses the student's id too: the erasure is by student id.
      *
      * CDR-PRIV-002-R2.
      *
@@ -200,10 +200,10 @@ final class restore_note_test extends \core_privacy\tests\provider_testcase {
             $this->user_ids_in((string) $DB->get_field('course_modules', 'availability', ['id' => $uniquecmid])),
             'After the erasure the reconciled gate still lists the student.'
         );
-        $this->assertContains(
+        $this->assertNotContains(
             (int) $student->id,
             $this->user_ids_in((string) $DB->get_field('course_modules', 'availability', ['id' => $ambiguouscmid])),
-            'The erasure touched a restriction the plugin could not attribute.'
+            'The unattributed restriction still lists the erased student.'
         );
     }
 

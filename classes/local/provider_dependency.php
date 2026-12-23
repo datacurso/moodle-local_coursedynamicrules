@@ -36,6 +36,12 @@ final class provider_dependency {
     /** @var string Provider class introduced in aiprovider_datacurso 2.2.0. */
     private const SETTINGS_CLASS = '\\aiprovider_datacurso\\local\\plugin_settings';
 
+    /** @var bool|null Forced answer of omits_identity_fields() for unit tests; null asks the provider. */
+    private static ?bool $omissionoverride = null;
+
+    /** @var string|null Forced signer class for unit tests; null uses the provider's. */
+    private static ?string $signeroverride = null;
+
     /** @var bool|null Forced availability for unit tests; null detects the real provider. */
     private static ?bool $availableoverride = null;
 
@@ -102,6 +108,95 @@ final class provider_dependency {
             throw new \moodle_exception('providerupdaterequired_admin', 'local_coursedynamicrules', $url);
         }
         throw new \moodle_exception('providerupdaterequired', 'local_coursedynamicrules');
+    }
+
+    /**
+     * The site-scoped pseudonym the Datacurso services know a user by.
+     *
+     * It is the value the provider puts in every request of the suite, so the Moodle id of the user is not in
+     * the body this plugin builds. The class is named as a string so a provider without it does not break this file.
+     *
+     * @param int $userid Moodle user id.
+     * @return string 32-character hexadecimal token.
+     */
+    public static function pseudonymise_userid(int $userid): string {
+        $privacy = '\\aiprovider_datacurso\\' . 'local\\outbound_privacy';
+        return $privacy::pseudonymise_userid($userid);
+    }
+
+    /**
+     * Whether the installed provider leaves the site URL and the timezone out of this plugin's requests.
+     *
+     * A provider without that list sends both, so the privacy declaration asks this. The class is named as a
+     * string so a site without the provider does not break this file.
+     *
+     * @return bool
+     */
+    public static function omits_identity_fields(): bool {
+        if (self::$omissionoverride !== null) {
+            return self::$omissionoverride;
+        }
+        $transport = '\\aiprovider_datacurso\\' . 'httpclient\\datacurso_api_base';
+        if (!class_exists($transport)) {
+            return false;
+        }
+        $omitted = (new \ReflectionClass($transport))->getConstant('OMITTED_IDENTITY_FIELDS');
+        $fields = is_array($omitted) ? ($omitted[self::COMPONENT] ?? []) : [];
+
+        return array_diff(['site_url', 'timezone'], $fields) === [];
+    }
+
+    /**
+     * Force the answer of omits_identity_fields() in unit tests, to simulate an older provider.
+     *
+     * @param bool|null $omits Forced answer, or null to ask the provider again.
+     * @return void
+     * @throws \coding_exception Outside unit tests.
+     */
+    public static function set_identity_omission_for_testing(?bool $omits): void {
+        if (!defined('PHPUNIT_TEST') || !PHPUNIT_TEST) {
+            throw new \coding_exception('provider_dependency::set_identity_omission_for_testing() is only for unit tests');
+        }
+        self::$omissionoverride = $omits;
+    }
+
+    /**
+     * The signature header lines of a request this plugin sends with its own HTTP client.
+     *
+     * The same signature as the one of the provider client, made for this component. A provider without the
+     * signer (request_signer::header_lines()) gives none, and the request travels unsigned as before. The class
+     * is named as a string so such a provider does not break this file.
+     *
+     * @param string $method HTTP method.
+     * @param string $url Full URL that is called.
+     * @return string[] Header lines (`Name: value`) to add to the request, possibly none.
+     */
+    public static function signature_header_lines(string $method, string $url): array {
+        $signer = self::$signeroverride ?? '\\aiprovider_datacurso\\' . 'local\\request_signer';
+        if (!class_exists($signer) || !method_exists($signer, 'header_lines')) {
+            return [];
+        }
+        // On Moodle 5.x the licence belongs to the provider instance, not to the plugin settings, so the provider is
+        // asked for it.
+        $licence = '\\aiprovider_datacurso\\' . 'local\\site_licence';
+        $licensekey = class_exists($licence) ? (string) $licence::get() : '';
+
+        // No body, no user in it and no credit limit headers.
+        return $signer::header_lines($licensekey, self::COMPONENT, $method, $url, '', '', []);
+    }
+
+    /**
+     * Force the signer class in unit tests, to simulate a provider that cannot sign.
+     *
+     * @param string|null $class Forced class name, or null to use the provider's again.
+     * @return void
+     * @throws \coding_exception Outside unit tests.
+     */
+    public static function set_signer_class_for_testing(?string $class): void {
+        if (!defined('PHPUNIT_TEST') || !PHPUNIT_TEST) {
+            throw new \coding_exception('provider_dependency::set_signer_class_for_testing() is only for unit tests');
+        }
+        self::$signeroverride = $class;
     }
 
     /**

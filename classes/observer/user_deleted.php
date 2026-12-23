@@ -17,6 +17,7 @@
 namespace local_coursedynamicrules\observer;
 
 use local_coursedynamicrules\action\enableactivity\enableactivity_action;
+use local_coursedynamicrules\local\generated_text_eraser;
 use local_coursedynamicrules\local\owned_gate_eraser;
 use local_coursedynamicrules\local\remote_erasure;
 
@@ -67,6 +68,26 @@ class user_deleted {
             }
         }
         $actions->close();
+
+        // The text of the activities generated for the user, before their key and restriction go. The
+        // snapshot is the account as it was: its email and username are already replaced in the database.
+        $account = $event->get_record_snapshot('user', $userid);
+        $generated = array_merge(
+            owned_gate_eraser::modules_holding($userid),
+            generated_text_eraser::modules_generated_for($userid)
+        );
+        foreach (array_unique($generated) as $cmid) {
+            try {
+                $courseid = generated_text_eraser::erase($cmid, [$userid], $account);
+            } catch (\moodle_exception $e) {
+                // A user deletion must not fail half-way: the restrictions below are still erased.
+                debugging('local_coursedynamicrules: ' . $e->getMessage(), DEBUG_DEVELOPER);
+                continue;
+            }
+            if ($courseid !== null) {
+                $courseids[$courseid] = $courseid;
+            }
+        }
 
         // After the loop above, so an enable-activity node it already handled is simply found empty.
         // An ambiguous AI activity is left alone and reported as revoke_user() reports its own: a

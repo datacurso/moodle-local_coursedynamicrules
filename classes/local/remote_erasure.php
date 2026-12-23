@@ -226,14 +226,28 @@ class remote_erasure {
     /**
      * Whether a failed call was refused by the AI provider before it opened a connection.
      *
-     * Only the provider's local refusals qualify (disabled provider, no licence key, insecure URL),
-     * raised before any byte is sent; a timeout, a transport error or an HTTP error does not, since
-     * the request may have reached the service.
+     * Only the provider's local refusals qualify (disabled provider, no licence key, insecure URL, and
+     * the request limit counted by the provider before sending: its request_limit_exceeded exception),
+     * raised before any byte is sent. A timeout, a transport error or an HTTP error does not, since the
+     * request may have reached the service. The service answers its own 429 (request_limit_exceeded or
+     * request_in_progress) before it does any work and opens no thread, and the provider turns that answer into the
+     * same two exceptions, so they count as refused whether the site or the service counted the limit. When the
+     * provider has no request_limit_exceeded class (an older provider) no limit error counts as refused. The 503 of a
+     * request counter that could not decide (request_limit_unavailable) is refused before any work too.
      *
      * @param \Throwable $error The failure.
      * @return bool
      */
     public static function is_refused_before_sending(\Throwable $error): bool {
+        $limitclass = '\\aiprovider_datacurso\\local\\request_limit_exceeded';
+        if (class_exists($limitclass) && $error instanceof $limitclass) {
+            return true;
+        }
+        // The service refused with 503 because its request counter could not decide, before any work started.
+        $unavailableclass = '\\aiprovider_datacurso\\local\\request_limit_unavailable';
+        if (class_exists($unavailableclass) && $error instanceof $unavailableclass) {
+            return true;
+        }
         return $error instanceof \moodle_exception
             && $error->module === 'aiprovider_datacurso'
             && in_array($error->errorcode, ['providerdisabled', 'invalidlicensekey', 'insecuretransport'], true);

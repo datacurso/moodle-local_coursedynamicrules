@@ -16,7 +16,6 @@
 
 namespace local_coursedynamicrules\form\conditions;
 
-
 /**
  * TODO describe file passgrade_form
  *
