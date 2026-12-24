@@ -19,6 +19,7 @@ namespace local_coursedynamicrules\privacy;
 use core_availability\tree;
 use core_privacy\local\request\approved_contextlist;
 use local_coursedynamicrules\action\enableactivity\enableactivity_action;
+use local_coursedynamicrules\local\owned_gate_eraser;
 
 /**
  * What the restore's re-adoption hands the privacy provider, and whether the provider may believe it.
@@ -277,7 +278,7 @@ final class readoption_attribution_test extends \core_privacy\tests\provider_tes
         // before the restore runs, the plugin correctly wants nothing to do with this restriction.
         $this->assertSame(
             [],
-            provider::get_contexts_for_userid((int) $theirs->id)->get_contextids(),
+            owned_gate_eraser::modules_holding((int) $theirs->id),
             'Precondition: an unmarked restriction must be unclaimed, or this test proves nothing.'
         );
 
@@ -285,22 +286,18 @@ final class readoption_attribution_test extends \core_privacy\tests\provider_tes
 
         $this->assertSame(
             [],
-            provider::get_contexts_for_userid((int) $theirs->id)->get_contextids(),
+            owned_gate_eraser::modules_holding((int) $theirs->id),
             'The re-adoption stamped a restriction the plugin never wrote, and the provider now '
-                . 'reports a context it has no right to clean.'
+                . 'presents it as its own.'
         );
     }
 
     /**
-     * An approved erasure leaves a teacher's own restriction exactly as the teacher wrote it.
-     *
-     * This is the consequence the stamp buys, and the reason the finding is not cosmetic: the
-     * erasure is approved for THIS component alone, so every id it removes from somebody else's
-     * restriction is configuration destroyed inside a request that never covered it.
+     * An approved erasure removes only the person who asked from a teacher's restriction (CDR-PRIV-002-R2).
      *
      * @return void
      */
-    public function test_an_approved_erasure_leaves_a_teachers_restriction_as_the_teacher_wrote_it(): void {
+    public function test_an_approved_erasure_removes_only_the_requester_from_a_teachers_restriction(): void {
         $this->resetAfterTest(true);
         $course = $this->getDataGenerator()->create_course();
         $subject = $this->getDataGenerator()->create_and_enrol($course, 'student');
@@ -317,10 +314,9 @@ final class readoption_attribution_test extends \core_privacy\tests\provider_tes
         provider::delete_data_for_user($this->approved_for((int) $subject->id));
 
         $this->assertSame(
-            $teacherwrote,
+            [(int) $bystander->id],
             $this->ids_in((int) $module->cmid),
-            'An erasure approved for this plugin removed an id from a restriction a teacher wrote, '
-                . 'which the provider promises never to touch.'
+            'The erasure must remove the requester and nobody else.'
         );
     }
 
@@ -348,7 +344,7 @@ final class readoption_attribution_test extends \core_privacy\tests\provider_tes
 
         $this->assertSame(
             [],
-            provider::get_contexts_for_userid((int) $subject->id)->get_contextids(),
+            owned_gate_eraser::modules_holding((int) $subject->id),
             'Precondition: a nested unmarked restriction must be unclaimed, or this test proves nothing.'
         );
 
@@ -356,19 +352,15 @@ final class readoption_attribution_test extends \core_privacy\tests\provider_tes
 
         $this->assertSame(
             [],
-            provider::get_contexts_for_userid((int) $subject->id)->get_contextids(),
+            owned_gate_eraser::modules_holding((int) $subject->id),
             'The re-adoption reached into a nested group and stamped a restriction the plugin never '
                 . 'wrote: descending without looking at the operator above the node.'
         );
 
         provider::delete_data_for_user($this->approved_for((int) $subject->id));
 
-        $this->assertSame(
-            $excluded,
-            $this->ids_in((int) $module->cmid),
-            'An erasure approved for this plugin emptied a name out of a negated restriction, which '
-                . 'admits that person to an activity a teacher had excluded them from.'
-        );
+        // The name goes, as the person asked; the other one stays excluded.
+        $this->assertSame([(int) $bystander->id], $this->ids_in((int) $module->cmid));
     }
 
     /**
@@ -406,8 +398,8 @@ final class readoption_attribution_test extends \core_privacy\tests\provider_tes
 
         $this->assertSame(
             [],
-            provider::get_contexts_for_userid((int) $first->id)->get_contextids(),
-            'Nothing was claimed, so neither restriction may appear as this plugin\'s data.'
+            owned_gate_eraser::modules_holding((int) $first->id),
+            'Nothing was claimed, so neither restriction may be this plugin\'s gate.'
         );
     }
 

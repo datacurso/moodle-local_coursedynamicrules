@@ -45,6 +45,13 @@ if ($hassiteconfig) {
         PARAM_INT
     ));
 
+    $settings->add(new admin_setting_configcheckbox(
+        'local_coursedynamicrules/cleanupallmodules',
+        new lang_string('cleanupallmodules', 'local_coursedynamicrules'),
+        new lang_string('cleanupallmodules_desc', 'local_coursedynamicrules'),
+        0
+    ));
+
     $settings->add(new \local_coursedynamicrules\admin\remote_erasure_days_setting());
 
     $settings->add(new \local_coursedynamicrules\admin\remote_erasure_pending_setting());

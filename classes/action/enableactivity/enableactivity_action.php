@@ -17,6 +17,9 @@
 namespace local_coursedynamicrules\action\enableactivity;
 
 use core_availability\tree;
+use local_coursedynamicrules\local\availability_lock;
+use local_coursedynamicrules\local\pending_writes;
+use local_coursedynamicrules\task\pending_availability_task;
 use moodle_url;
 use local_coursedynamicrules\core\action;
 use local_coursedynamicrules\core\rule;
@@ -275,6 +278,33 @@ class enableactivity_action extends action {
     }
 
     /**
+     * Every user-restriction node carrying this plugin's marker, adopted ones included.
+     *
+     * For the restore only: ids that do not stand for this site's students are wrong whoever the
+     * node is attributed to. The privacy provider uses owned_user_nodes().
+     *
+     * @param object $root A decoded availability tree (the root, or any subtree).
+     * @return object[] The marked nodes, by reference into $root, in tree order.
+     */
+    public static function marked_user_nodes(object $root): array {
+        if (isset($root->type)) {
+            if ($root->type === 'user' && self::action_id_of($root) !== null) {
+                return [$root];
+            }
+            return [];
+        }
+
+        $found = [];
+        foreach ((array) ($root->c ?? []) as $child) {
+            if (is_object($child)) {
+                $found = array_merge($found, self::marked_user_nodes($child));
+            }
+        }
+
+        return $found;
+    }
+
+    /**
      * Stamp a user-restriction node as belonging to one of this plugin's actions.
      *
      * Both halves of the marker - the property name and the value format - live here, so a caller
@@ -420,87 +450,149 @@ class enableactivity_action extends action {
         $coursemodules = $this->params->coursemodules ?? [];
 
         foreach ($coursemodules as $cm) {
-            $cmid = $cm->id;
-            // Scoped to the rule's own course, as can_act() and build_description() already are. A
-            // restore that keeps an unmapped cmid (see the restore plugin) leaves this action holding
-            // an id that belongs to a LIVE module of another course, and resolving it by id alone made
-            // the engine write into that course's activity.
-            $cmrecord = $DB->get_record('course_modules', ['id' => $cmid, 'course' => $this->courseid]);
-            if (!$cmrecord) {
-                debugging(
-                    'enableactivity: course module ' . $cmid . ' is not an activity of course '
-                        . $this->courseid . ' (gone, or never belonged to it); skipped',
-                    DEBUG_DEVELOPER
-                );
-                continue;
-            }
-
-            // The runtime half of what can_act() and build_description() already decide: the recycle
-            // bin leaves the row in place until cron runs, so without this the engine kept opening an
-            // activity the operator is being told is gone. can_act() cannot cover it - is_complete()
-            // consults it from the form and the activation endpoint only, never on a sealed rule's run.
-            // The privacy counterpart deliberately does NOT filter this way: erasing a user's id from a
-            // module on its way out is still right, while granting on one is not.
-            if ($cmrecord->deletioninprogress) {
-                debugging('enableactivity: course module ' . $cmid . ' is being deleted; skipped', DEBUG_DEVELOPER);
-                continue;
-            }
-
-            $availability = $cmrecord->availability ? json_decode($cmrecord->availability) : null;
-
-            // Locate the action's OWN node: prefer the marker (FIX2-3), falling back to the sole
-            // unmarked 'user' node for rows saved before the marker existed - safe here because
-            // execute() only ever iterates cmids already recorded in $this->params->coursemodules,
-            // i.e. cms this action itself manages. If a teacher's own (also unmarked) restriction
-            // is ALSO present, there are 2+ unmarked user nodes and the fallback deliberately backs
-            // off instead of guessing which one is ours.
-            $usercondition = $this->find_user_condition($availability);
-            if ($usercondition === null) {
-                debugging('enableactivity: expected user restriction not found on cm ' . $cmid . '; skipped', DEBUG_DEVELOPER);
-                continue;
-            }
-
-            // This reader has to agree with the two others that read this column - revoke_user()
-            // below and the privacy provider's userids_of() - about what the stored list holds, and
-            // until now it was the only one that did not. json_decode() returns a stdClass whenever
-            // the stored list has gaps in its integer keys, which is the shape array_filter() leaves
-            // behind and which every writer here re-indexes away; arriving here as it is stored, that
-            // shape is a TypeError in in_array(). This runs inside three scheduled tasks that catch
-            // nothing of their own, so core catches it, marks the whole task failed, and every rule
-            // after this one - in every course of the site - stops running for that pass.
-            $userids = $usercondition->userids ?? null;
-            if (is_object($userids)) {
-                $userids = (array) $userids;
-            }
-            $userids = is_array($userids) ? array_values($userids) : [];
-            // And the SINGULAR key, which availability_user still honours: its constructor pushes
-            // $structure->userid onto the list it evaluates, so a student named only there already
-            // has access and reading just the plural key grants it to them a second time.
-            if (isset($usercondition->userid)) {
-                $userids[] = $usercondition->userid;
-            }
-
-            // Deliberately the LOOSE comparison core itself uses (availability_user\condition::
-            // is_available). Tightening it - comparing as integers, say - would read a stored
-            // "501abc" as student 501: this reader would treat them as granted while core never
-            // matches them, and the student would silently never get in.
-            if (!in_array($userid, $userids)) {
-                $userids[] = $userid;
-                $usercondition->userids = $userids;
-                // The folded key goes with the fold: left behind, core would add it back to the list
-                // it evaluates and the node would name the same student twice.
-                unset($usercondition->userid);
-
-                $DB->set_field(
-                    'course_modules',
-                    'availability',
-                    json_encode($availability),
-                    ['id' => $cmid]
-                );
+            $cmid = (int) $cm->id;
+            $written = availability_lock::run($cmid, function () use ($cmid, $userid): void {
+                $this->grant_on($cmid, $userid);
+            });
+            if (!$written) {
+                pending_writes::record($cmid, [(int) $userid], pending_writes::GRANT, (int) $this->get_id());
             }
         }
 
         rebuild_course_cache($this->courseid, true);
+    }
+
+    /**
+     * Write a user's id into this action's restriction on one module. The caller holds its lock.
+     *
+     * @param int $cmid The course module.
+     * @param int|string $userid The user.
+     * @return bool|null False when the grant is still owed (recorded in pending_writes), null when this
+     *         activity cannot receive it.
+     */
+    private function grant_on(int $cmid, $userid): ?bool {
+        global $DB;
+
+        // Scoped to the rule's own course, as can_act() and build_description() already are. A
+        // restore that keeps an unmapped cmid (see the restore plugin) leaves this action holding
+        // an id that belongs to a LIVE module of another course, and resolving it by id alone made
+        // the engine write into that course's activity.
+        $cmrecord = $DB->get_record('course_modules', ['id' => $cmid, 'course' => $this->courseid]);
+        if (!$cmrecord) {
+            debugging(
+                'enableactivity: course module ' . $cmid . ' is not an activity of course '
+                    . $this->courseid . ' (gone, or never belonged to it); skipped',
+                DEBUG_DEVELOPER
+            );
+            return null;
+        }
+
+        // The runtime half of what can_act() and build_description() already decide: the recycle
+        // bin leaves the row in place until cron runs, so without this the engine kept opening an
+        // activity the operator is being told is gone. can_act() cannot cover it - is_complete()
+        // consults it from the form and the activation endpoint only, never on a sealed rule's run.
+        // The privacy counterpart deliberately does NOT filter this way: erasing a user's id from a
+        // module on its way out is still right, while granting on one is not.
+        if ($cmrecord->deletioninprogress) {
+            debugging('enableactivity: course module ' . $cmid . ' is being deleted; skipped', DEBUG_DEVELOPER);
+            return null;
+        }
+
+        $availability = $cmrecord->availability ? json_decode($cmrecord->availability) : null;
+
+        // A gate still waiting to be written takes the grant with it: without it there is no node of
+        // this action yet, and the fallback below could pick a teacher's.
+        $actionid = (int) $this->get_id();
+        if ($this->find_marked_user_condition($availability) === null && pending_availability_task::has_gate($actionid, $cmid)) {
+            pending_writes::record($cmid, [(int) $userid], pending_writes::GRANT, $actionid);
+            return false;
+        }
+
+        // Locate the action's OWN node: prefer the marker (FIX2-3), falling back to the sole
+        // unmarked 'user' node for rows saved before the marker existed - safe here because
+        // execute() only ever iterates cmids already recorded in $this->params->coursemodules,
+        // i.e. cms this action itself manages. If a teacher's own (also unmarked) restriction
+        // is ALSO present, there are 2+ unmarked user nodes and the fallback deliberately backs
+        // off instead of guessing which one is ours.
+        $usercondition = $this->find_user_condition($availability);
+        if ($usercondition === null) {
+            debugging('enableactivity: expected user restriction not found on cm ' . $cmid . '; skipped', DEBUG_DEVELOPER);
+            return null;
+        }
+
+        // This reader has to agree with the two others that read this column - revoke_user()
+        // below and the privacy provider's userids_of() - about what the stored list holds, and
+        // until now it was the only one that did not. json_decode() returns a stdClass whenever
+        // the stored list has gaps in its integer keys, which is the shape array_filter() leaves
+        // behind and which every writer here re-indexes away; arriving here as it is stored, that
+        // shape is a TypeError in in_array(). This runs inside three scheduled tasks that catch
+        // nothing of their own, so core catches it, marks the whole task failed, and every rule
+        // after this one - in every course of the site - stops running for that pass.
+        $userids = $usercondition->userids ?? null;
+        if (is_object($userids)) {
+            $userids = (array) $userids;
+        }
+        $userids = is_array($userids) ? array_values($userids) : [];
+        // And the SINGULAR key, which availability_user still honours: its constructor pushes
+        // $structure->userid onto the list it evaluates, so a student named only there already
+        // has access and reading just the plural key grants it to them a second time.
+        if (isset($usercondition->userid)) {
+            $userids[] = $usercondition->userid;
+        }
+
+        // Deliberately the LOOSE comparison core itself uses (availability_user\condition::
+        // is_available). Tightening it - comparing as integers, say - would read a stored
+        // "501abc" as student 501: this reader would treat them as granted while core never
+        // matches them, and the student would silently never get in.
+        if (!in_array($userid, $userids)) {
+            $userids[] = $userid;
+            $usercondition->userids = $userids;
+            // The folded key goes with the fold: left behind, core would add it back to the list
+            // it evaluates and the node would name the same student twice.
+            unset($usercondition->userid);
+
+            $DB->set_field(
+                'course_modules',
+                'availability',
+                json_encode($availability),
+                ['id' => $cmid]
+            );
+        }
+
+        return true;
+    }
+
+    /**
+     * Make a grant that was waiting for a module. The caller holds its lock.
+     *
+     * @param int $cmid The course module.
+     * @param int $userid The user.
+     * @return bool|null False when it is still owed, null when it cannot be written any more.
+     */
+    public function grant_waiting(int $cmid, int $userid): ?bool {
+        if (!$this->manages($cmid)) {
+            return null;
+        }
+        $done = $this->grant_on($cmid, $userid);
+        rebuild_course_cache($this->courseid, true);
+
+        return $done;
+    }
+
+    /**
+     * Whether this action lists a module.
+     *
+     * @param int $cmid The course module.
+     * @return bool
+     */
+    public function manages(int $cmid): bool {
+        foreach ($this->params->coursemodules ?? [] as $cm) {
+            if ((int) $cm->id === $cmid) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -545,76 +637,95 @@ class enableactivity_action extends action {
             "id $insql AND course = :courseid",
             $inparams,
             '',
-            'id, availability'
+            'id'
         );
-        foreach ($cmrecords as $cmrecord) {
-            if (empty($cmrecord->availability)) {
-                // No restriction at all: nothing to scrub.
-                continue;
+        foreach (array_keys($cmrecords) as $cmid) {
+            $done = availability_lock::run((int) $cmid, function () use ($cmid, $userid, &$changed): void {
+                $changed = $this->revoke_on((int) $cmid, $userid) || $changed;
+            });
+            if (!$done) {
+                pending_writes::record((int) $cmid, [$userid], pending_writes::REVOKE);
             }
-            $availability = json_decode($cmrecord->availability);
-
-            $usercondition = $this->find_user_condition($availability);
-            if ($usercondition === null) {
-                $unmarkedcount = count($this->collect_unmarked_user_conditions($availability));
-                if ($unmarkedcount > 1) {
-                    debugging(
-                        'enableactivity: course module ' . $cmrecord->id . ' has ' . $unmarkedcount
-                            . ' ambiguous unmarked user restriction node(s); the deleted user ' . $userid
-                            . ' could not be removed from this action\'s own node - manual cleanup required',
-                        DEBUG_DEVELOPER
-                    );
-                }
-                continue;
-            }
-
-            // A node whose user list is not a list is corrupt. It must not abort the site's user
-            // deletion half-way (the event manager catches exceptions, not the TypeError array_filter()
-            // would throw), so it is read as empty and left exactly as it is.
-            $userids = $usercondition->userids ?? null;
-            // json_decode() returns a stdClass, not an array, whenever the stored list has gaps or
-            // string keys - which is exactly what a gapped PHP array encodes to, and the reason the
-            // rewrite below re-indexes. Read through is_array() alone such a list looks EMPTY, and
-            // that was harmless only while this method compared counts and left the node alone.
-            // Folding in the singular key breaks that tie: the counts then differ, the node is
-            // rewritten, and the survivors are computed from a list this method never saw - so every
-            // OTHER student on that gate loses their access. The privacy provider's reader already
-            // recovered this shape; the two readers of one column must not disagree about what is in
-            // it.
-            if (is_object($userids)) {
-                $userids = (array) $userids;
-            }
-            $userids = is_array($userids) ? array_values($userids) : [];
-            // And the SINGULAR key, which availability_user has always honoured and still does: its
-            // constructor pushes $structure->userid onto the list it evaluates
-            // (availability/condition/user/classes/condition.php). A node carrying it names that
-            // student exactly as a list would, so reading only the plural key left the deleted
-            // account's id behind - the orphan reference this cleanup exists to prevent, hiding in
-            // the one shape nothing checked.
-            if (isset($usercondition->userid)) {
-                $userids[] = $usercondition->userid;
-            }
-            // The stored list can mix strings and integers (execute() keeps whatever the rule engine
-            // hands it), so compare as integers. Re-index: array_filter() keeps keys, and a gapped
-            // array would encode as a JSON object, which availability_user rejects with a TypeError.
-            $remaining = array_values(array_filter($userids, static function ($storedid) use ($userid): bool {
-                return (int) $storedid !== $userid;
-            }));
-            if (count($remaining) === count($userids)) {
-                continue;
-            }
-
-            // Written back as the plural key alone, and the singular one dropped: $userids above was
-            // the list CORE reads, both keys folded together, so $remaining is the complete set of
-            // survivors and belongs in one place. This is also the shape availability_user::save()
-            // writes, so the node is left in the form core itself would have produced.
-            $usercondition->userids = $remaining;
-            unset($usercondition->userid);
-            $DB->set_field('course_modules', 'availability', json_encode($availability), ['id' => $cmrecord->id]);
-            $changed = true;
         }
 
         return $changed;
+    }
+
+    /**
+     * Remove a user's id from this action's restriction on one module. The caller holds its lock.
+     *
+     * @param int $cmid The course module.
+     * @param int $userid The deleted user.
+     * @return bool Whether the restriction was rewritten.
+     */
+    private function revoke_on(int $cmid, int $userid): bool {
+        global $DB;
+
+        $cmrecord = $DB->get_record('course_modules', ['id' => $cmid], 'id, availability');
+        if (!$cmrecord || empty($cmrecord->availability)) {
+            // No restriction at all: nothing to scrub.
+            return false;
+        }
+        $availability = json_decode($cmrecord->availability);
+
+        $usercondition = $this->find_user_condition($availability);
+        if ($usercondition === null) {
+            $unmarkedcount = count($this->collect_unmarked_user_conditions($availability));
+            if ($unmarkedcount > 1) {
+                debugging(
+                    'enableactivity: course module ' . $cmrecord->id . ' has ' . $unmarkedcount
+                        . ' ambiguous unmarked user restriction node(s); the deleted user ' . $userid
+                        . ' could not be removed from this action\'s own node - manual cleanup required',
+                    DEBUG_DEVELOPER
+                );
+            }
+            return false;
+        }
+
+        // A node whose user list is not a list is corrupt. It must not abort the site's user
+        // deletion half-way (the event manager catches exceptions, not the TypeError array_filter()
+        // would throw), so it is read as empty and left exactly as it is.
+        $userids = $usercondition->userids ?? null;
+        // json_decode() returns a stdClass, not an array, whenever the stored list has gaps or
+        // string keys - which is exactly what a gapped PHP array encodes to, and the reason the
+        // rewrite below re-indexes. Read through is_array() alone such a list looks EMPTY, and
+        // that was harmless only while this method compared counts and left the node alone.
+        // Folding in the singular key breaks that tie: the counts then differ, the node is
+        // rewritten, and the survivors are computed from a list this method never saw - so every
+        // OTHER student on that gate loses their access. The privacy provider's reader already
+        // recovered this shape; the two readers of one column must not disagree about what is in
+        // it.
+        if (is_object($userids)) {
+            $userids = (array) $userids;
+        }
+        $userids = is_array($userids) ? array_values($userids) : [];
+        // And the SINGULAR key, which availability_user has always honoured and still does: its
+        // constructor pushes $structure->userid onto the list it evaluates
+        // (availability/condition/user/classes/condition.php). A node carrying it names that
+        // student exactly as a list would, so reading only the plural key left the deleted
+        // account's id behind - the orphan reference this cleanup exists to prevent, hiding in
+        // the one shape nothing checked.
+        if (isset($usercondition->userid)) {
+            $userids[] = $usercondition->userid;
+        }
+        // The stored list can mix strings and integers (execute() keeps whatever the rule engine
+        // hands it), so compare as integers. Re-index: array_filter() keeps keys, and a gapped
+        // array would encode as a JSON object, which availability_user rejects with a TypeError.
+        $remaining = array_values(array_filter($userids, static function ($storedid) use ($userid): bool {
+            return (int) $storedid !== $userid;
+        }));
+        if (count($remaining) === count($userids)) {
+            return false;
+        }
+
+        // Written back as the plural key alone, and the singular one dropped: $userids above was
+        // the list CORE reads, both keys folded together, so $remaining is the complete set of
+        // survivors and belongs in one place. This is also the shape availability_user::save()
+        // writes, so the node is left in the form core itself would have produced.
+        $usercondition->userids = $remaining;
+        unset($usercondition->userid);
+        $DB->set_field('course_modules', 'availability', json_encode($availability), ['id' => $cmrecord->id]);
+        return true;
     }
 
     /**
@@ -979,6 +1090,34 @@ class enableactivity_action extends action {
             'coursemodules' => $coursemodules,
         ];
 
+        // Every module is locked before anything changes and until the transaction is committed, so a
+        // concurrent writer never reads the tree this save is about to replace.
+        $actionid = 0;
+        $locked = array_merge($tomanage, array_keys($toremove));
+        $saved = availability_lock::run_all($locked, function () use (&$actionid, $params, $formdata, $tomanage, $toremove) {
+            $actionid = $this->write_action($params, $formdata, $tomanage, $toremove);
+        });
+        if (!$saved) {
+            throw new \moodle_exception('availabilitybusy', 'local_coursedynamicrules');
+        }
+
+        rebuild_course_cache($this->courseid, true);
+
+        return $actionid;
+    }
+
+    /**
+     * Store the action and apply or remove its gates, in one transaction. The caller holds the locks.
+     *
+     * @param array $params The new params.
+     * @param object $formdata The form data.
+     * @param int[] $tomanage The modules newly listed.
+     * @param object[] $toremove The snapshots of the modules no longer listed.
+     * @return int The action id.
+     */
+    private function write_action(array $params, $formdata, array $tomanage, array $toremove): int {
+        global $DB;
+
         $transaction = $DB->start_delegated_transaction();
 
         try {
@@ -1018,8 +1157,6 @@ class enableactivity_action extends action {
         }
 
         $transaction->allow_commit();
-
-        rebuild_course_cache($this->courseid, true);
 
         return $actionid;
     }
@@ -1065,7 +1202,10 @@ class enableactivity_action extends action {
                 continue;
             }
 
-            $this->apply_availability($cmid, false);
+            if (!$this->apply_gate($cmid)) {
+                pending_availability_task::queue_gate((int) $this->get_id(), $cmid);
+                continue;
+            }
             $applied = true;
         }
 
@@ -1073,6 +1213,24 @@ class enableactivity_action extends action {
         if ($applied) {
             rebuild_course_cache($this->courseid, true);
         }
+    }
+
+    /**
+     * Write this action's gate on one module, under its lock.
+     *
+     * @param int $cmid The course module.
+     * @return bool False when the module was busy and nothing was written.
+     */
+    public function apply_gate(int $cmid): bool {
+        global $DB;
+
+        if (!$this->manages($cmid) || !$DB->record_exists('course_modules', ['id' => $cmid, 'course' => $this->courseid])) {
+            return true;
+        }
+
+        return availability_lock::run($cmid, function () use ($cmid): void {
+            $this->apply_availability($cmid, true);
+        });
     }
 
     /**
@@ -1286,6 +1444,25 @@ class enableactivity_action extends action {
      * @return void
      */
     private function restore_coursemodules(array $coursemodules, bool $rebuildcache = true): void {
+        $cmids = array_map(static function ($cm): int {
+            return (int) $cm->id;
+        }, array_values($coursemodules));
+        $done = availability_lock::run_all($cmids, function () use ($coursemodules, $rebuildcache): void {
+            $this->remove_gates($coursemodules, $rebuildcache);
+        });
+        if (!$done) {
+            throw new \moodle_exception('availabilitybusy', 'local_coursedynamicrules');
+        }
+    }
+
+    /**
+     * The body of restore_coursemodules(), run while holding the locks of the modules.
+     *
+     * @param object[] $coursemodules Snapshots with id, visible, visibleoncoursepage.
+     * @param bool $rebuildcache Whether to rebuild the course cache immediately.
+     * @return void
+     */
+    private function remove_gates(array $coursemodules, bool $rebuildcache): void {
         global $DB;
 
         foreach ($coursemodules as $cm) {
@@ -1458,11 +1635,23 @@ class enableactivity_action extends action {
     }
 
     /**
+     * The course modules this action restricts.
+     *
+     * @return int[]
+     */
+    public function gated_module_ids(): array {
+        return array_values(array_map(static function ($cm): int {
+            return (int) $cm->id;
+        }, (array) ($this->params->coursemodules ?? [])));
+    }
+
+    /**
      * Deletes a action record from the 'local_coursedynamicrules_action' table. and related information with it.
      *
      * @return bool True on success, false on failure.
      * @throws \dml_exception A DML specific exception is thrown for any errors.
      */
+    #[\Override]
     public function delete() {
         $this->restore_coursemodules((array) ($this->params->coursemodules ?? []));
 

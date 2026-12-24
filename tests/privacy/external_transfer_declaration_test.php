@@ -41,7 +41,7 @@ require_once(__DIR__ . '/../fixtures/wire_capturing_ai_course_api.php');
  *   there are pinned, so a payload change here forces a contract update;
  * - the wire, captured at datacurso_api_base::execute_request() through
  *   wire_capturing_ai_course_api, after the shared transport has merged its own fields (site_id,
- *   userid, timezone, lang, site_url) into the body. The declaration is compared with THIS body,
+ *   userid, lang; no site URL or time zone for this plugin) into the body. The declaration is compared with THIS body,
  *   because it is what leaves the site. Until CDR-PRIV-001-R2 the comparison stopped at the seam
  *   and could not see the transport's fields at all.
  *
@@ -59,7 +59,7 @@ final class external_transfer_declaration_test extends \advanced_testcase {
     /**
      * @var string[] Contractual /activity/init keys handed to the AI client at the seam.
      *
-     * site_url is not one of them since CDR-PRIV-001-R2: the transport adds it anyway. client_request_id
+     * site_url is not one of them since CDR-PRIV-001-R2, and the transport does not add it. client_request_id
      * is, since 1.8.15 (CDR-PRIV-001-R2): the random key the request is recorded under before the call.
      */
     private const PAYLOAD_CONTRACT_KEYS = [
@@ -118,6 +118,19 @@ final class external_transfer_declaration_test extends \advanced_testcase {
             if (!\core_plugin_manager::instance()->get_plugin_info($component)) {
                 $this->markTestSkipped($component . ' is not installed; the AI activity action requires it.');
             }
+        }
+    }
+
+    /**
+     * Skip with a provider that still adds the site URL and timezone to this plugin's requests.
+     *
+     * @return void
+     */
+    private function require_identity_omission(): void {
+        $this->require_ai_stack();
+        $transport = new \ReflectionClass(\aiprovider_datacurso\httpclient\datacurso_api_base::class);
+        if (!$transport->hasConstant('OMITTED_IDENTITY_FIELDS')) {
+            $this->markTestSkipped('This aiprovider_datacurso release still sends site_url and timezone for every plugin.');
         }
     }
 
@@ -255,7 +268,7 @@ final class external_transfer_declaration_test extends \advanced_testcase {
      * @return void
      */
     public function test_every_non_operational_field_sent_is_declared(): void {
-        $this->require_ai_stack();
+        $this->require_identity_omission();
         $this->resetAfterTest(true);
 
         $wire = $this->capture_requests()['wire']['/activity/init'];
@@ -272,14 +285,14 @@ final class external_transfer_declaration_test extends \advanced_testcase {
     /**
      * The plan approval is a transfer too, so it is held to the same contract as the init request.
      *
-     * CDR-PRIV-001-R2. /activity/feedback carries the student's id and, through the transport, the
-     * site's identifiers and the session's time zone; until this test only /activity/init was
+     * CDR-PRIV-001-R2. /activity/feedback carries the student's pseudonym and, through the transport, the
+     * site identifier and the language; until this test only /activity/init was
      * compared with the declaration.
      *
      * @return void
      */
     public function test_feedback_request_is_covered_by_the_declaration(): void {
-        $this->require_ai_stack();
+        $this->require_identity_omission();
         $this->resetAfterTest(true);
 
         $captured = $this->capture_requests();

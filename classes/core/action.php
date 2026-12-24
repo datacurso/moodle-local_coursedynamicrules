@@ -385,6 +385,15 @@ abstract class action {
     }
 
     /**
+     * The course modules whose restrictions deleting this action rewrites.
+     *
+     * @return int[]
+     */
+    public function gated_module_ids(): array {
+        return [];
+    }
+
+    /**
      * Called on each of a rule's actions right after the rule is activated.
      *
      * An action whose effect touches data owned by another component - the enable-activity action
